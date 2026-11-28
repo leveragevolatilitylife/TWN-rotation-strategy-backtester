@@ -3534,8 +3534,8 @@ function ReadoutStrip({ S, point, series, fmt }) {
         <>
           <span style={{ color: S.textMuted }}>{point.date}</span>
           {series.map((sr) => (
-            <span key={sr.key} style={{ color: S.text, whiteSpace: "nowrap" }}>
-              <span style={{ color: sr.color }}>●</span> {sr.name}：{point[sr.key] == null ? "—" : fmt(point[sr.key])}
+            <span key={sr.key} style={{ color: sr.color, whiteSpace: "nowrap" }}>
+              ● {sr.name}：{point[sr.key] == null ? "—" : fmt(point[sr.key])}
             </span>
           ))}
         </>
