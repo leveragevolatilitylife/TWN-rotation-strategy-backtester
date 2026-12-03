@@ -566,7 +566,7 @@ function applyGoldFilterOverlay(dataset, equity, appliedAsset, bearAsset, cfg) {
   const spread = (cfg.fedUsdSpread ?? 0.5) / 100;
   const useEtf = (cfg.fedUsdAsset ?? "FX") === "ETF682"; // 破線改持 00682U（交易所掛牌，免換匯、免 T+2 等待）
   const etf = useEtf ? getEtf682Series(dataset) : null;
-  const slip = (cfg.fedUsdSlip ?? 0.3) / 100;
+  const slip = (cfg.fedUsdSlip ?? 1) / 100;
   const wait = useEtf ? 0 : Math.max(0, Math.round(cfg.fedUsdWait ?? 2));
   const ma = new Array(n).fill(null);
   let acc = 0;
@@ -643,7 +643,7 @@ function applyFedUsdOverlay(dataset, equity, appliedAsset, bearAsset, cfg) {
   const spread = (cfg.fedUsdSpread ?? 0.5) / 100;
   const comm = (cfg.commissionRate ?? 0.1425) / 100;
   const tax = (cfg.taxRate ?? 0.1) / 100;
-  const slip = (cfg.fedUsdSlip ?? 0.3) / 100; // 00682U 流動性差：單邊額外滑價
+  const slip = (cfg.fedUsdSlip ?? 1) / 100; // 00682U 流動性差：單邊額外滑價
   const w = Math.min(1, Math.max(0, (cfg.fedUsdWeight ?? 100) / 100)); // 防禦段中「美元」的比重（其餘仍持空方標的）
   const hikeOnly = !!cfg.fedUsdHikeOnly; // true＝僅升息期；false＝所有防禦段
   const usdMask = new Array(n).fill(false);
@@ -871,7 +871,7 @@ const PRESETS = [
       fedUsdEnabled: true,
       fedUsdAsset: "ETF682",
       fedUsdHikeOnly: true,
-      fedUsdSlip: 0.3,
+      fedUsdSlip: 1,
       fedGoldFilter: true,
       fedGoldMA: 60,
       fedCpiFilter: true,
@@ -1523,7 +1523,7 @@ const BASE_DRAFT = {
   fedUsdWeight: 100, // 防禦段中持美元的比重（%），其餘持空方標的
   fedUsdHikeOnly: false, // true＝僅升息期才換美元；false＝所有防禦段都換
   fedUsdAsset: "FX", // "FX"＝理論美元（USD/TWD＋利息）；"ETF682"＝實際持有 00682U（含手續費、證交稅、流動性滑價）
-  fedUsdSlip: 0.3, // 00682U 單邊滑價（%）
+  fedUsdSlip: 1, // 00682U 單邊滑價（%）；預設 1%（流動性差，約等於成交價的 1%）
   fedCpiFilter: false, // 升息期另需美國通膨年增率 ≥ 門檻才啟用美元防禦
   fedCpiMin: 3,
   fedInflSrc: "PCE", // 通膨指標：PCE（預設，Fed 目標所用）｜CPI｜CORE_PCE
@@ -2388,7 +2388,7 @@ export default function App() {
                       ) : (
                         <div>
                           <FieldLabel text="單邊滑價（%）" />
-                          <input type="number" value={draft.fedUsdSlip ?? 0.3} min={0} max={5} step={0.05} onChange={(e) => setDraft((d) => ({ ...d, fedUsdSlip: Number(e.target.value) }))} />
+                          <input type="number" value={draft.fedUsdSlip ?? 1} min={0} max={5} step={0.05} onChange={(e) => setDraft((d) => ({ ...d, fedUsdSlip: Number(e.target.value) }))} />
                         </div>
                       )}
                       {(draft.fedUsdAsset ?? "FX") === "FX" && (
