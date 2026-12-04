@@ -535,18 +535,28 @@ function getFedUsdSeries(dataset) {
   return out;
 }
 
-// 00682U（富邦美元指數 ETF）收盤價對齊到回測日期（上市前＝null）。
-// 使用資料檔（Stock_data_collection.xlsx）內的 00682U 欄位（每日自動更新）；資料檔沒有該欄位則全程 null（不啟用 00682U）。
-const ETF682_LISTING = "2017-03-14";
-const etf682Cache = new WeakMap();
-function getEtf682Series(dataset) {
-  if (etf682Cache.has(dataset)) return etf682Cache.get(dataset);
+// 美元部位 ETF 收盤價對齊到回測日期（上市前＝null）。
+//   ETF682：00682U（富邦美元指數 ETF，追蹤 DXY 期貨指數，流動性差）
+//   ETF865：00865B（國泰US短期公債 ETF，台幣計價不避險＝USD/TWD＋短天期美債利息，流動性較佳）
+// 使用資料檔（Stock_data_collection.xlsx）內的對應欄位（每日自動更新）；資料檔沒有該欄位則全程 null（不啟用）。
+const USD_ETFS = {
+  ETF682: { key: "00682U", listing: "2017-03-14", defaultSlip: 1 },
+  ETF865: { key: "00865B", listing: "2019-11-26", defaultSlip: 0.1 },
+};
+const isUsdEtf = (cfg) => !!USD_ETFS[cfg.fedUsdAsset ?? "FX"];
+const usdEtfSlipDefault = (cfg) => (USD_ETFS[cfg.fedUsdAsset ?? "FX"] || USD_ETFS.ETF682).defaultSlip;
+const usdEtfName = (cfg) => (USD_ETFS[cfg.fedUsdAsset ?? "FX"] || USD_ETFS.ETF682).key;
+const usdEtfCache = new WeakMap();
+function getUsdEtfSeries(dataset, cfg) {
+  const info = USD_ETFS[cfg.fedUsdAsset ?? "FX"] || USD_ETFS.ETF682;
+  let m = usdEtfCache.get(dataset);
+  if (!m) usdEtfCache.set(dataset, (m = {}));
+  if (m[info.key]) return m[info.key];
   const { dates, n } = dataset;
   const px = new Array(n).fill(null);
-  const own = dataset.prices && dataset.prices["00682U"];
-  if (own) for (let i = 0; i < n; i++) px[i] = dates[i] >= ETF682_LISTING && own[i] > 0 ? own[i] : null;
-  etf682Cache.set(dataset, px);
-  return px;
+  const own = dataset.prices && dataset.prices[info.key];
+  if (own) for (let i = 0; i < n; i++) px[i] = dates[i] >= info.listing && own[i] > 0 ? own[i] : null;
+  return (m[info.key] = px);
 }
 
 /* ---------- 升息期 00635U 趨勢篩選----------
@@ -564,9 +574,10 @@ function applyGoldFilterOverlay(dataset, equity, appliedAsset, bearAsset, cfg) {
   const tax = (cfg.taxRate ?? 0.1) / 100;
   const fxc = (cfg.fedUsdCost ?? 0.3) / 100;
   const spread = (cfg.fedUsdSpread ?? 0.5) / 100;
-  const useEtf = (cfg.fedUsdAsset ?? "FX") === "ETF682"; // 破線改持 00682U（交易所掛牌，免換匯、免 T+2 等待）
-  const etf = useEtf ? getEtf682Series(dataset) : null;
-  const slip = (cfg.fedUsdSlip ?? 1) / 100;
+  const useEtf = isUsdEtf(cfg); // 破線改持美元 ETF（00682U／00865B，交易所掛牌，免換匯、免 T+2 等待）
+  const etf = useEtf ? getUsdEtfSeries(dataset, cfg) : null;
+  const etfName = usdEtfName(cfg);
+  const slip = (cfg.fedUsdSlip ?? usdEtfSlipDefault(cfg)) / 100;
   const wait = useEtf ? 0 : Math.max(0, Math.round(cfg.fedUsdWait ?? 2));
   const ma = new Array(n).fill(null);
   let acc = 0;
@@ -589,7 +600,7 @@ function applyGoldFilterOverlay(dataset, equity, appliedAsset, bearAsset, cfg) {
       continue;
     }
     const filterOn = hikeFlags[i];
-    const etfOk = !useEtf || (etf[i] != null && etf[i - 1] != null); // 00682U 上市前不啟用篩選
+    const etfOk = !useEtf || (etf[i] != null && etf[i - 1] != null); // 美元 ETF 上市前不啟用篩選
     const goldOK = !filterOn || !etfOk || (ma[i - 1] != null && G[i - 1] > ma[i - 1]);
     let h;
     if (goldOK) {
@@ -601,10 +612,10 @@ function applyGoldFilterOverlay(dataset, equity, appliedAsset, bearAsset, cfg) {
     }
     if (useEtf) {
       if (h === "gold") {
-        if (prev === "usd") r -= comm + tax + slip + comm; // 賣 00682U（手續費＋證交稅＋滑價）＋買 00635U（手續費）
+        if (prev === "usd") r -= comm + tax + slip + comm; // 賣美元 ETF（手續費＋證交稅＋滑價）＋買 00635U（手續費）
       } else {
         r = etf[i] / etf[i - 1] - 1; // 收盤對收盤（近似）
-        if (prev === "gold") r -= comm + tax + comm + slip; // 賣 00635U（手續費＋證交稅）＋買 00682U（手續費＋滑價）
+        if (prev === "gold") r -= comm + tax + comm + slip; // 賣 00635U（手續費＋證交稅）＋買美元 ETF（手續費＋滑價）
       }
     } else if (h === "gold") {
       if (prev !== "gold") r -= comm + (prev === "usd" ? fxc : 0);
@@ -616,7 +627,7 @@ function applyGoldFilterOverlay(dataset, equity, appliedAsset, bearAsset, cfg) {
     }
     if (h !== "gold") {
       usdMask[i] = true;
-      usdLabel[i] = h === "usd" ? (useEtf ? "00682U" : "USD") : "CASH";
+      usdLabel[i] = h === "usd" ? (useEtf ? etfName : "USD") : "CASH";
     }
     prev = h;
     eq[i] = eq[i - 1] * (1 + r);
@@ -637,13 +648,13 @@ function applyFedUsdOverlay(dataset, equity, appliedAsset, bearAsset, cfg) {
   const { n } = dataset;
   const fx = getFedUsdSeries(dataset);
   const hikeFlags = getHikeFlags(fx, cfg);
-  const useEtf = (cfg.fedUsdAsset ?? "FX") === "ETF682";
-  const etf = useEtf ? getEtf682Series(dataset) : null;
+  const useEtf = isUsdEtf(cfg);
+  const etf = useEtf ? getUsdEtfSeries(dataset, cfg) : null;
   const cost = (cfg.fedUsdCost ?? 0.3) / 100;
   const spread = (cfg.fedUsdSpread ?? 0.5) / 100;
   const comm = (cfg.commissionRate ?? 0.1425) / 100;
   const tax = (cfg.taxRate ?? 0.1) / 100;
-  const slip = (cfg.fedUsdSlip ?? 1) / 100; // 00682U 流動性差：單邊額外滑價
+  const slip = (cfg.fedUsdSlip ?? usdEtfSlipDefault(cfg)) / 100; // 美元 ETF 單邊額外滑價（00682U 預設 1%、00865B 預設 0.1%）
   const w = Math.min(1, Math.max(0, (cfg.fedUsdWeight ?? 100) / 100)); // 防禦段中「美元」的比重（其餘仍持空方標的）
   const hikeOnly = !!cfg.fedUsdHikeOnly; // true＝僅升息期；false＝所有防禦段
   const usdMask = new Array(n).fill(false);
@@ -654,7 +665,7 @@ function applyFedUsdOverlay(dataset, equity, appliedAsset, bearAsset, cfg) {
   let segDay = 0; // 目前連續持空方標的的第幾天
   for (let i = 1; i < n; i++) {
     segDay = appliedAsset[i] === bearAsset ? segDay + 1 : 0;
-    const listed = !useEtf || (etf[i] != null && etf[i - 1] != null); // 00682U 上市前不啟用
+    const listed = !useEtf || (etf[i] != null && etf[i - 1] != null); // 美元 ETF 上市前不啟用
     const share = appliedAsset[i] === bearAsset && (!hikeOnly || hikeFlags[i]) && listed ? w : 0;
     usdMask[i] = share > 0;
     let r = equity[i] / equity[i - 1] - 1;
@@ -714,7 +725,7 @@ function buildRunFromConfig(dataset, cfg, name, color, lastAssetEndIdx) {
   let lastAsset = null;
   for (let i = endIdx; i >= 0; i--) {
     if (appliedAsset[i]) {
-      lastAsset = usdLabel && usdLabel[i] ? usdLabel[i] : usdMask && usdMask[i] ? ((cfg.fedUsdAsset ?? "FX") === "ETF682" ? ((cfg.fedUsdWeight ?? 100) >= 100 ? "00682U" : "00682U/" + appliedAsset[i]) : (cfg.fedUsdWeight ?? 100) >= 100 ? "USD" : "USD/" + appliedAsset[i]) : appliedAsset[i];
+      lastAsset = usdLabel && usdLabel[i] ? usdLabel[i] : usdMask && usdMask[i] ? (isUsdEtf(cfg) ? ((cfg.fedUsdWeight ?? 100) >= 100 ? usdEtfName(cfg) : usdEtfName(cfg) + "/" + appliedAsset[i]) : (cfg.fedUsdWeight ?? 100) >= 100 ? "USD" : "USD/" + appliedAsset[i]) : appliedAsset[i];
       break;
     }
   }
@@ -1522,7 +1533,7 @@ const BASE_DRAFT = {
   fedUsdSpread: 0.5, // 美元利息 = 聯邦基金利率 − 利差（%）
   fedUsdWeight: 100, // 防禦段中持美元的比重（%），其餘持空方標的
   fedUsdHikeOnly: false, // true＝僅升息期才換美元；false＝所有防禦段都換
-  fedUsdAsset: "FX", // "FX"＝理論美元（USD/TWD＋利息）；"ETF682"＝實際持有 00682U（含手續費、證交稅、流動性滑價）
+  fedUsdAsset: "FX", // "FX"＝理論美元（USD/TWD＋利息）；"ETF682"＝實際持有 00682U；"ETF865"＝實際持有 00865B（含手續費、證交稅、流動性滑價）
   fedUsdSlip: 1, // 00682U 單邊滑價（%）；預設 1%（流動性差，約等於成交價的 1%）
   fedCpiFilter: false, // 升息期另需美國通膨年增率 ≥ 門檻才啟用美元防禦
   fedCpiMin: 3,
@@ -2344,9 +2355,10 @@ export default function App() {
                 {draft.fedUsdEnabled && (
                   <>
                     <FieldLabel text="美元部位標的" />
-                    <select style={{ marginBottom: 8 }} value={draft.fedUsdAsset ?? "FX"} onChange={(e) => setDraft((d) => ({ ...d, fedUsdAsset: e.target.value }))}>
+                    <select style={{ marginBottom: 8 }} value={draft.fedUsdAsset ?? "FX"} onChange={(e) => setDraft((d) => ({ ...d, fedUsdAsset: e.target.value, ...(USD_ETFS[e.target.value] ? { fedUsdSlip: USD_ETFS[e.target.value].defaultSlip } : {}) }))}>
                       <option value="FX">理論美元（USD/TWD＋利息）</option>
                       <option value="ETF682">00682U 富邦美元指數 ETF</option>
+                      <option value="ETF865">00865B 國泰US短期公債 ETF</option>
                     </select>
                     <ToggleRow checked={!!draft.fedUsdHikeOnly} onChange={(v) => setDraft((d) => ({ ...d, fedUsdHikeOnly: v }))} label="僅升息期才換美元" />
                     <ToggleRow checked={!!draft.fedCpiFilter} onChange={(v) => setDraft((d) => ({ ...d, fedCpiFilter: v }))} label="升息期須通膨年增率達門檻" />
