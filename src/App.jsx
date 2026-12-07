@@ -1987,6 +1987,13 @@ export default function App() {
     };
     const sI = startIdx + zi0; // 統計區間（絕對索引）
     const eI = startIdx + zi1;
+    // 最新持倉：以圖上縮放框（時間框）的結束日為準，不論是否勾選「區間起點歸零」
+    let holdEI = endIdx;
+    if (zoom && slicedDates.length) {
+      let b = slicedDates.length - 1;
+      while (b > 0 && slicedDates[b] > zoom.e) b--;
+      holdEI = startIdx + b;
+    }
     const statStartDate = slicedDates[zi0];
     const statEndDate = slicedDates[zi1];
     const ddDates = zActive ? slicedDates.slice(zi0, zi1 + 1) : slicedDates;
@@ -2052,7 +2059,7 @@ export default function App() {
         lastAsset: (() => {
           if (run.weights) {
             // 集成策略：顯示 00631L 的實際持有比例
-            for (let i = eI; i >= 0; i--) {
+            for (let i = holdEI; i >= 0; i--) {
               const w = run.weights[i];
               if (w == null) continue;
               const bull = run.config.bullAsset;
@@ -2062,7 +2069,7 @@ export default function App() {
             }
             return null;
           }
-          for (let i = eI; i >= 0; i--) if (run.appliedAsset[i]) return run.usdLabel && run.usdLabel[i] ? run.usdLabel[i] : run.usdMask && run.usdMask[i] ? "USD" : run.appliedAsset[i];
+          for (let i = holdEI; i >= 0; i--) if (run.appliedAsset[i]) return run.usdLabel && run.usdLabel[i] ? run.usdLabel[i] : run.usdMask && run.usdMask[i] ? "USD" : run.appliedAsset[i];
           return null;
         })(),
         ...stats,
