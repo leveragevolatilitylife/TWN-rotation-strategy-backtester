@@ -41,7 +41,7 @@ const BENCH_COLORS = { "0050": "#ffffff", "00631L": "#8ae6ff", "00635U": "#ffcf8
 const BENCH_DASHES = ["7 4", "2 3", "9 3 2 3", "4 4"];
 const BENCH_PALETTE = ["#ffffff", "#8ae6ff", "#ffcf8a", "#d0b3ff", "#ffa3a3", "#b5ffb0"];
 const benchColor = (k, idx) => BENCH_COLORS[k] || BENCH_PALETTE[idx % BENCH_PALETTE.length];
-const MAX_RUNS = 11; // 6 個預設策略 + 最多 5 組自訂比較
+const MAX_RUNS = 12; // 7 個預設策略（含測試中的 Hybrid III／IV）＋最多 5 組自訂比較
 
 const THEME = {
   bg: "#0b0f14",
@@ -689,6 +689,164 @@ function applyFedUsdOverlay(dataset, equity, appliedAsset, bearAsset, cfg) {
   return { equity: eq, usdMask };
 }
 
+/* ============================================================
+   Hybrid IV：MA 集成 ＋ 偏離帶 ＋ Hybrid III 美元覆蓋（測試中）
+   1. 集成：cfg.ensembleMAs（預設 40/50/60/70/80）各自跑完整 Hybrid 訊號（MA＋BIAS、VIX HOLD、BTD），
+      00631L 目標權重＝看多的比例，其餘持空方標的（00635U）。
+   2. 偏離帶：目標權重（0.1 級距）與目前持倉相差 > cfg.ensembleBand 才調整；目標為 0 或 1（全數一致）時一律到位。
+   3. 美元覆蓋：同 Hybrid III（升息期＋PCE≥門檻＋00635U 前日收盤≤自己的 N 日均線），空方部位改持美元 ETF。
+   成交：t 日訊號、t+1 開盤成交；換倉日＝舊部位隔夜報酬 ×（1−賣出成本）×（1−買進成本）× 新部位盤中報酬，
+   未換倉日以收盤對收盤計（權重視為固定，不計漂移再平衡成本）。 */
+function computeEnsembleWeights(signals, band) {
+  const n = signals[0].length;
+  const k = signals.length;
+  const held = new Array(n).fill(null);
+  let prev = null;
+  for (let i = 0; i < n; i++) {
+    let known = false;
+    let bull = 0;
+    for (let j = 0; j < k; j++) {
+      if (signals[j][i] != null) known = true;
+      if (signals[j][i] === "BULL") bull++;
+    }
+    if (!known) continue;
+    const t = Math.round((bull / k) * 10) / 10;
+    let w;
+    if (prev == null || t === 0 || t === 1) w = t;
+    else if (Math.abs(t - prev) > band + 1e-9) w = t;
+    else w = prev;
+    held[i] = w;
+    prev = w;
+  }
+  return held;
+}
+
+// 美元覆蓋旗標：第 i 天的空方部位是否改持美元 ETF（判斷只用到 i-1 日以前的資料）
+function computeUsdTrigger(dataset, cfg, etf) {
+  const { n } = dataset;
+  const out = new Array(n).fill(false);
+  if (!(cfg.fedUsdEnabled && cfg.fedGoldFilter && etf)) return out;
+  const fx = getFedUsdSeries(dataset);
+  const hikeFlags = getHikeFlags(fx, cfg);
+  const G = dataset.prices[cfg.bearAsset];
+  const L = Math.max(2, Math.round(cfg.fedGoldMA ?? 60));
+  const ma = new Array(n).fill(null);
+  let acc = 0;
+  for (let i = 0; i < n; i++) {
+    acc += G[i];
+    if (i >= L) acc -= G[i - L];
+    if (i >= L - 1) ma[i] = acc / L;
+  }
+  for (let i = 1; i < n; i++) {
+    const etfOk = etf[i] != null && etf[i - 1] != null;
+    const goldOK = ma[i - 1] != null && G[i - 1] > ma[i - 1];
+    out[i] = !!hikeFlags[i] && etfOk && !goldOK;
+  }
+  return out;
+}
+
+function runEnsembleBacktest(dataset, held, cfg, usdActive, etf) {
+  const { n, dates, prices, opens, returns } = dataset;
+  const comm = (cfg.commissionRate ?? 0) / 100;
+  const tax = (cfg.taxRate ?? 0) / 100;
+  const slip = etf ? (cfg.fedUsdSlip ?? usdEtfSlipDefault(cfg)) / 100 : 0;
+  const bull = cfg.bullAsset;
+  const bear = cfg.bearAsset;
+  const USD = "__USD__";
+  const px = (a) => (a === USD ? etf : prices[a]);
+  const opx = (a) => (a === USD ? etf : opens[a] || prices[a]);
+  const sellRate = (a) => comm + tax + (a === USD ? slip : 0);
+  const buyRate = (a) => comm + (a === USD ? slip : 0);
+  const posAt = (i) => {
+    // 第 i 天持有的部位：{資產: 比重}；held[i-1] 為前一日收盤決定的 00631L 權重
+    const w = held[i - 1];
+    if (w == null) return {};
+    const sleeve = usdActive[i] ? USD : bear;
+    const o = {};
+    if (w > 0) o[bull] = w;
+    if (w < 1) o[sleeve] = (o[sleeve] || 0) + (1 - w);
+    return o;
+  };
+  const equity = new Array(n).fill(1);
+  const appliedAsset = new Array(n).fill("CASH");
+  const weights = new Array(n).fill(null);
+  const usdMask = new Array(n).fill(false);
+  const usdLabel = new Array(n).fill(null);
+  let trades = 0;
+  let totalCostDrag = 0;
+  const tradeList = [];
+  let openTrade = null;
+  let pos = {};
+  for (let i = 1; i < n; i++) {
+    const np = posAt(i);
+    const w = held[i - 1];
+    weights[i] = w;
+    const dom = w == null ? "CASH" : w >= 0.5 ? bull : bear;
+    const same = Object.keys(np).length === Object.keys(pos).length && Object.keys(np).every((a) => Math.abs((pos[a] || 0) - np[a]) < 1e-12);
+    if (same) {
+      let r = 0;
+      for (const a of Object.keys(np)) r += np[a] * (a === USD ? etf[i] / etf[i - 1] - 1 : returns[a][i]);
+      equity[i] = equity[i - 1] * (1 + r);
+    } else {
+      let ov = 0;
+      for (const a of Object.keys(pos)) ov += pos[a] * ((opx(a)[i] - px(a)[i - 1]) / px(a)[i - 1]);
+      let sellC = 0;
+      let buyC = 0;
+      const assets = new Set([...Object.keys(pos), ...Object.keys(np)]);
+      for (const a of assets) {
+        const d = (np[a] || 0) - (pos[a] || 0);
+        if (d > 1e-12) buyC += d * buyRate(a);
+        else if (d < -1e-12) sellC += -d * sellRate(a);
+      }
+      let id = 0;
+      for (const a of Object.keys(np)) id += np[a] * ((px(a)[i] - opx(a)[i]) / opx(a)[i]);
+      const e0 = equity[i - 1] * (1 + ov);
+      const eAfterSell = e0 * (1 - sellC);
+      const eAfterBuy = eAfterSell * (1 - buyC);
+      totalCostDrag += e0 - eAfterBuy;
+      // 逐筆交易：以「主要持倉（權重≥0.5 的一方）」變化切段
+      const prevDom = appliedAsset[i - 1];
+      if (dom !== prevDom) {
+        if (prevDom !== "CASH" && openTrade) {
+          tradeList.push({
+            asset: openTrade.asset,
+            entryDate: openTrade.entryDate,
+            exitDate: dates[i],
+            entryEquity: openTrade.entryEquity,
+            exitEquity: eAfterSell,
+            returnPct: eAfterSell / openTrade.entryEquity - 1,
+            holdingDays: i - openTrade.entryIdx,
+            open: false,
+          });
+          openTrade = null;
+        }
+        if (dom !== "CASH") openTrade = { asset: dom, entryDate: dates[i], entryIdx: i, entryEquity: eAfterBuy };
+      }
+      equity[i] = eAfterBuy * (1 + id);
+      if (Math.abs((held[i - 1] ?? 0) - (i >= 2 ? held[i - 2] ?? 0 : 0)) > 1e-12 || (i === 1 && w != null)) trades += 1;
+    }
+    appliedAsset[i] = dom;
+    if (np[USD] > 0) {
+      usdMask[i] = true;
+      usdLabel[i] = np[USD] >= 1 - 1e-12 ? usdEtfName(cfg) : usdEtfName(cfg) + "/" + bull;
+    }
+    pos = np;
+  }
+  if (openTrade) {
+    tradeList.push({
+      asset: openTrade.asset,
+      entryDate: openTrade.entryDate,
+      exitDate: dates[n - 1],
+      entryEquity: openTrade.entryEquity,
+      exitEquity: equity[n - 1],
+      returnPct: equity[n - 1] / openTrade.entryEquity - 1,
+      holdingDays: n - 1 - openTrade.entryIdx,
+      open: true,
+    });
+  }
+  return { equity, appliedAsset, weights, usdMask, usdLabel, trades, totalCostDrag, tradeList };
+}
+
 function buildRunFromConfig(dataset, cfg, name, color, lastAssetEndIdx) {
   let sigA = null;
   let sigB = null;
@@ -703,17 +861,35 @@ function buildRunFromConfig(dataset, cfg, name, color, lastAssetEndIdx) {
     sigB = computeVixSignalFromSorted(dataset.rollYield, windows, cfg.vixLookback, cfg.vixMode, cfg.vixHigh, cfg.vixLow, cfg.vixExtremeLow);
     if (comb.btd && cfg.maEnabled) btdMask = computeVixBtdMask(dataset.rollYield, windows, cfg.vixLookback, cfg.vixMode, cfg.vixHigh, cfg.vixExtremeLow);
   }
-  const finalSignal = cfg.maEnabled && cfg.vixEnabled ? combineSignals(sigA, sigB, comb.mode, btdMask) : cfg.maEnabled ? sigA : sigB;
+  let finalSignal = cfg.maEnabled && cfg.vixEnabled ? combineSignals(sigA, sigB, comb.mode, btdMask) : cfg.maEnabled ? sigA : sigB;
 
-  const bt = runBacktest(dataset, finalSignal, cfg.bullAsset, cfg.bearAsset, {
-    commissionRate: cfg.commissionRate,
-    taxRate: cfg.taxRate,
-  });
+  // Hybrid IV：MA 集成＋偏離帶＋美元覆蓋（測試中）
+  let ens = null;
+  if (cfg.ensembleMAs && cfg.ensembleMAs.length && cfg.maEnabled) {
+    const sa = cfg.signalAsset || dataset.anchor;
+    const sigs = cfg.ensembleMAs.map((p) => {
+      const a = computeMASignal(dataset.prices[sa], dataset.opens[sa] || dataset.prices[sa], p, cfg.maBias, cfg.maPriceBasis || "close");
+      return cfg.vixEnabled ? combineSignals(a, sigB, comb.mode, btdMask) : a;
+    });
+    const held = computeEnsembleWeights(sigs, cfg.ensembleBand ?? 0.3);
+    const etf = cfg.fedUsdEnabled && isUsdEtf(cfg) ? getUsdEtfSeries(dataset, cfg) : null;
+    const usdActive = computeUsdTrigger(dataset, cfg, etf);
+    ens = runEnsembleBacktest(dataset, held, cfg, usdActive, etf);
+    finalSignal = held.map((w) => (w == null ? null : w >= 0.5 ? "BULL" : "BEAR")); // IC 與持倉統計用「主要持倉」訊號
+    ens.held = held;
+  }
+
+  const bt =
+    ens ||
+    runBacktest(dataset, finalSignal, cfg.bullAsset, cfg.bearAsset, {
+      commissionRate: cfg.commissionRate,
+      taxRate: cfg.taxRate,
+    });
   const { appliedAsset, trades, tradeList } = bt;
   let equity = bt.equity;
-  let usdMask = null;
-  let usdLabel = null;
-  if (cfg.fedUsdEnabled && dataset.anchor === "0050") {
+  let usdMask = ens ? ens.usdMask : null;
+  let usdLabel = ens ? ens.usdLabel : null;
+  if (!ens && cfg.fedUsdEnabled && dataset.anchor === "0050") {
     const ov = applyFedUsdOverlay(dataset, bt.equity, appliedAsset, cfg.bearAsset, cfg);
     equity = ov.equity;
     usdMask = ov.usdMask;
@@ -724,6 +900,12 @@ function buildRunFromConfig(dataset, cfg, name, color, lastAssetEndIdx) {
   const endIdx = lastAssetEndIdx == null ? dataset.n - 1 : lastAssetEndIdx;
   let lastAsset = null;
   for (let i = endIdx; i >= 0; i--) {
+    if (ens && ens.weights[i] != null) {
+      const w = ens.weights[i];
+      const sleeve = usdMask && usdMask[i] ? usdEtfName(cfg) : cfg.bearAsset;
+      lastAsset = w >= 1 ? cfg.bullAsset : w <= 0 ? sleeve : `${cfg.bullAsset} ${Math.round(w * 100)}%／${sleeve} ${Math.round((1 - w) * 100)}%`;
+      break;
+    }
     if (appliedAsset[i]) {
       lastAsset = usdLabel && usdLabel[i] ? usdLabel[i] : usdMask && usdMask[i] ? (isUsdEtf(cfg) ? ((cfg.fedUsdWeight ?? 100) >= 100 ? usdEtfName(cfg) : usdEtfName(cfg) + "/" + appliedAsset[i]) : (cfg.fedUsdWeight ?? 100) >= 100 ? "USD" : "USD/" + appliedAsset[i]) : appliedAsset[i];
       break;
@@ -744,6 +926,7 @@ function buildRunFromConfig(dataset, cfg, name, color, lastAssetEndIdx) {
     icRolling,
     icExpanding,
     lastAsset,
+    weights: ens ? ens.weights : null,
   };
 }
 
@@ -883,6 +1066,26 @@ const PRESETS = [
       fedUsdAsset: "ETF682",
       fedUsdHikeOnly: true,
       fedUsdSlip: 1,
+      fedGoldFilter: true,
+      fedGoldMA: 60,
+      fedCpiFilter: true,
+      fedInflSrc: "PCE",
+      fedCpiMin: 3,
+    },
+  },
+  {
+    id: "hybrid_iv",
+    name: "MARS+VRS Hybrid IV（測試中）",
+    color: "#c084fc",
+    // MA40–80 五組完整 Hybrid 訊號集成（00631L 權重＝看多比例）＋偏離帶 0.3＋Hybrid III 美元覆蓋（美元 ETF 用 00865B）
+    config: {
+      ...PRESETS_HYBRID_CFG,
+      ensembleMAs: [40, 50, 60, 70, 80],
+      ensembleBand: 0.3,
+      fedUsdEnabled: true,
+      fedUsdAsset: "ETF865",
+      fedUsdHikeOnly: true,
+      fedUsdSlip: 0.1,
       fedGoldFilter: true,
       fedGoldMA: 60,
       fedCpiFilter: true,
