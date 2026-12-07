@@ -3053,6 +3053,34 @@ export default function App() {
                   onChange={setZoomByIdx}
                 />
               )}
+              {chartData.points.length > 0 && (() => {
+                const pts = chartData.points;
+                const first = pts[0].date;
+                const last = pts[pts.length - 1].date;
+                const curS = pts[zoomIdx.a] ? pts[zoomIdx.a].date : first;
+                const curE = pts[zoomIdx.b] ? pts[zoomIdx.b].date : last;
+                const apply = (ns, ne) => {
+                  if (!ns || !ne) return;
+                  ns = ns < first ? first : ns > last ? last : ns;
+                  ne = ne > last ? last : ne < first ? first : ne;
+                  if (ns > ne) return;
+                  if (ns <= first && ne >= last) return setZoom(null);
+                  setZoom({ s: ns, e: ne });
+                };
+                return (
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 6px 2px", fontSize: 11.5, color: S.textMuted, flexWrap: "wrap" }}>
+                    <span>顯示區間</span>
+                    <input type="date" value={curS} min={first} max={curE} onChange={(e) => apply(e.target.value, curE)} style={{ width: 140 }} />
+                    <span>～</span>
+                    <input type="date" value={curE} min={curS} max={last} onChange={(e) => apply(curS, e.target.value)} style={{ width: 140 }} />
+                    {isZoomed && (
+                      <button type="button" onClick={() => setZoom(null)} style={{ fontSize: 11, padding: "2px 8px", cursor: "pointer", background: "transparent", color: S.textMuted, border: `1px solid ${S.border}`, borderRadius: 4 }}>
+                        還原全期
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
               <div style={{ fontSize: 10.5, color: S.textFaint, padding: "4px 6px 8px", lineHeight: 1.6 }}>
                 拖曳下方滑桿的兩端把手可調整起訖、拖曳中間選取區可平移、點選滑桿空白處可跳到該位置、雙擊可還原全期；也可點選快捷鈕縮放時間段（回撤曲線同步。未勾選「區間起點歸零」時，回撤與整體績效維持全期視角；勾選後，權益曲線、回撤曲線、整體績效與交易統計都以縮放區間重算）。滑鼠移到策略曲線上時浮現換倉標記：<span style={{ color: S.teal }}>▲ 綠色朝上＝由空方標的輪動至多方標的（如 00635U → 00631L）</span>、<span style={{ color: S.rose }}>▼ 紅色朝下＝由多方標的輪動至空方標的（如 00631L → 00635U）</span>（標記於換倉當日的累計報酬率位置；Buy &amp; Hold 對照組無換倉標記）。
               </div>
