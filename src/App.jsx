@@ -2050,6 +2050,18 @@ export default function App() {
         isBench: false,
         // 最新持倉：依「目前所選日期區間的結束日」回頭找最後一個有效持倉（不可使用建立 run 時快取的值）
         lastAsset: (() => {
+          if (run.weights) {
+            // 集成策略：顯示 00631L 的實際持有比例
+            for (let i = eI; i >= 0; i--) {
+              const w = run.weights[i];
+              if (w == null) continue;
+              const bull = run.config.bullAsset;
+              const sleeve = run.usdMask && run.usdMask[i] ? usdEtfName(run.config) : run.config.bearAsset;
+              const p = Math.round(w * 100);
+              return `${bull} ${p}%／${sleeve} ${100 - p}%`;
+            }
+            return null;
+          }
           for (let i = eI; i >= 0; i--) if (run.appliedAsset[i]) return run.usdLabel && run.usdLabel[i] ? run.usdLabel[i] : run.usdMask && run.usdMask[i] ? "USD" : run.appliedAsset[i];
           return null;
         })(),
@@ -2415,6 +2427,39 @@ export default function App() {
                       label="當日開盤價（MA Rotation II）"
                     />
                   </div>
+                </div>
+                <div style={{ marginTop: 8 }}>
+                  <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={!!(draft.ensembleMAs && draft.ensembleMAs.length)}
+                      onChange={(e) => setDraft((d) => ({ ...d, ensembleMAs: e.target.checked ? [40, 50, 60, 70, 80] : null, ensembleBand: d.ensembleBand ?? 0.3 }))}
+                    />
+                    <span>均線集成（Hybrid IV，測試中）：多組均線各出訊號，00631L 權重＝看多比例</span>
+                  </label>
+                  {draft.ensembleMAs && draft.ensembleMAs.length > 0 && (
+                    <TwoCol>
+                      <div>
+                        <FieldLabel text="集成均線天數（逗號分隔）" />
+                        <input
+                          type="text"
+                          key={draft.ensembleMAs.join(",")}
+                          defaultValue={draft.ensembleMAs.join(",")}
+                          onBlur={(e) => {
+                            const arr = e.target.value.split(/[,，\s]+/).map(Number).filter((v) => Number.isFinite(v) && v >= 5 && v <= 240).map(Math.round);
+                            setDraft((d) => ({ ...d, ensembleMAs: arr.length ? arr : d.ensembleMAs }));
+                          }}
+                        />
+                      </div>
+                      <div>
+                        <FieldLabel text="偏離帶 (權重差，0~1)" />
+                        <input type="number" value={draft.ensembleBand ?? 0.3} min={0} max={1} step={0.1} onChange={(e) => setDraft((d) => ({ ...d, ensembleBand: Number(e.target.value) }))} />
+                      </div>
+                    </TwoCol>
+                  )}
+                  {draft.ensembleMAs && draft.ensembleMAs.length > 0 && (
+                    <HintText text={`目標權重與目前持倉相差 > ${draft.ensembleBand ?? 0.3} 才調整（目標為 0% 或 100% 一律到位）；集成啟用時上方「均線天數」不使用。`} />
+                  )}
                 </div>
                 <HintText
                   text={
