@@ -542,7 +542,15 @@ function getFedUsdSeries(dataset) {
 const USD_ETFS = {
   ETF682: { key: "00682U", listing: "2017-03-14", defaultSlip: 1 },
   ETF865: { key: "00865B", listing: "2019-11-26", defaultSlip: 0.1 },
+  // 混合：00865B 上市（2019-11-26）起持 00865B，之前（00682U 2017-03-14 上市後）持 00682U；上市前兩者都不存在則不啟用
+  ETF865X: { key: "00865B", listing: "2017-03-14", defaultSlip: 0.1, preKey: "00682U", preSlip: 1, switchDate: "2019-11-26" },
 };
+// 第 i 天美元 ETF 單邊額外滑價（小數）：混合模式在 00865B 上市前用 00682U 的滑價（preSlip，預設 1%）
+function usdSlipAt(dataset, cfg, i) {
+  const info = USD_ETFS[cfg.fedUsdAsset ?? "FX"];
+  if (info && info.preKey && dataset.dates[i] < info.switchDate) return (cfg.fedUsdSlipPre ?? info.preSlip) / 100;
+  return (cfg.fedUsdSlip ?? usdEtfSlipDefault(cfg)) / 100;
+}
 const isUsdEtf = (cfg) => !!USD_ETFS[cfg.fedUsdAsset ?? "FX"];
 const usdEtfSlipDefault = (cfg) => (USD_ETFS[cfg.fedUsdAsset ?? "FX"] || USD_ETFS.ETF682).defaultSlip;
 const usdEtfName = (cfg) => (USD_ETFS[cfg.fedUsdAsset ?? "FX"] || USD_ETFS.ETF682).key;
@@ -551,10 +559,29 @@ function getUsdEtfSeries(dataset, cfg) {
   const info = USD_ETFS[cfg.fedUsdAsset ?? "FX"] || USD_ETFS.ETF682;
   let m = usdEtfCache.get(dataset);
   if (!m) usdEtfCache.set(dataset, (m = {}));
-  if (m[info.key]) return m[info.key];
+  const mkey = (inf) => (inf.preKey ? inf.key + "+" + inf.preKey : inf.key);
+  if (m[mkey(info)]) return m[mkey(info)];
   const { dates, n } = dataset;
   const px = new Array(n).fill(null);
   const own = dataset.prices && dataset.prices[info.key];
+  if (info.preKey) {
+    // 串接：switchDate 前用 00682U，switchDate 起用 00865B（以切換日 00682U 價位為基準縮放，切換日報酬沿用 00682U）
+    const pre = dataset.prices && dataset.prices[info.preKey];
+    let scale = null;
+    for (let i = 0; i < n; i++) {
+      if (dates[i] < info.switchDate) {
+        if (pre && dates[i] >= info.listing && pre[i] > 0) px[i] = pre[i];
+      } else if (own && own[i] > 0) {
+        if (scale == null) {
+          if (px[i - 1] == null || !(pre && pre[i] > 0)) { scale = -1; }
+          else scale = pre[i] / own[i];
+        }
+        if (scale > 0) px[i] = own[i] * scale;
+        else px[i] = null;
+      }
+    }
+    return (m[mkey(info)] = px);
+  }
   if (own) for (let i = 0; i < n; i++) px[i] = dates[i] >= info.listing && own[i] > 0 ? own[i] : null;
   return (m[info.key] = px);
 }
@@ -577,7 +604,6 @@ function applyGoldFilterOverlay(dataset, equity, appliedAsset, bearAsset, cfg) {
   const useEtf = isUsdEtf(cfg); // 破線改持美元 ETF（00682U／00865B，交易所掛牌，免換匯、免 T+2 等待）
   const etf = useEtf ? getUsdEtfSeries(dataset, cfg) : null;
   const etfName = usdEtfName(cfg);
-  const slip = (cfg.fedUsdSlip ?? usdEtfSlipDefault(cfg)) / 100;
   const wait = useEtf ? 0 : Math.max(0, Math.round(cfg.fedUsdWait ?? 2));
   const ma = new Array(n).fill(null);
   let acc = 0;
@@ -612,10 +638,10 @@ function applyGoldFilterOverlay(dataset, equity, appliedAsset, bearAsset, cfg) {
     }
     if (useEtf) {
       if (h === "gold") {
-        if (prev === "usd") r -= comm + tax + slip + comm; // 賣美元 ETF（手續費＋證交稅＋滑價）＋買 00635U（手續費）
+        if (prev === "usd") r -= comm + tax + usdSlipAt(dataset, cfg, i) + comm; // 賣美元 ETF（手續費＋證交稅＋滑價）＋買 00635U（手續費）
       } else {
         r = etf[i] / etf[i - 1] - 1; // 收盤對收盤（近似）
-        if (prev === "gold") r -= comm + tax + comm + slip; // 賣 00635U（手續費＋證交稅）＋買美元 ETF（手續費＋滑價）
+        if (prev === "gold") r -= comm + tax + comm + usdSlipAt(dataset, cfg, i); // 賣 00635U（手續費＋證交稅）＋買美元 ETF（手續費＋滑價）
       }
     } else if (h === "gold") {
       if (prev !== "gold") r -= comm + (prev === "usd" ? fxc : 0);
@@ -654,7 +680,6 @@ function applyFedUsdOverlay(dataset, equity, appliedAsset, bearAsset, cfg) {
   const spread = (cfg.fedUsdSpread ?? 0.5) / 100;
   const comm = (cfg.commissionRate ?? 0.1425) / 100;
   const tax = (cfg.taxRate ?? 0.1) / 100;
-  const slip = (cfg.fedUsdSlip ?? usdEtfSlipDefault(cfg)) / 100; // 美元 ETF 單邊額外滑價（00682U 預設 1%、00865B 預設 0.1%）
   const w = Math.min(1, Math.max(0, (cfg.fedUsdWeight ?? 100) / 100)); // 防禦段中「美元」的比重（其餘仍持空方標的）
   const hikeOnly = !!cfg.fedUsdHikeOnly; // true＝僅升息期；false＝所有防禦段
   const usdMask = new Array(n).fill(false);
@@ -680,7 +705,7 @@ function applyFedUsdOverlay(dataset, equity, appliedAsset, bearAsset, cfg) {
     }
     const usdShare = inCash ? 0 : share; // 真正持有美元的比重（換匯成本只對它的變動計）
     const d = useEtf ? share - prevShare : usdShare - prevUsd;
-    if (useEtf) r -= d > 0 ? d * (comm + slip) : -d * (comm + tax + slip); // 買：手續費＋滑價；賣：手續費＋證交稅＋滑價
+    if (useEtf) { const sl = usdSlipAt(dataset, cfg, i); r -= d > 0 ? d * (comm + sl) : -d * (comm + tax + sl); } // 買：手續費＋滑價；賣：手續費＋證交稅＋滑價
     else r -= cost * Math.abs(d);
     prevShare = share;
     prevUsd = usdShare;
@@ -749,14 +774,14 @@ function runEnsembleBacktest(dataset, held, cfg, usdActive, etf) {
   const { n, dates, prices, opens, returns } = dataset;
   const comm = (cfg.commissionRate ?? 0) / 100;
   const tax = (cfg.taxRate ?? 0) / 100;
-  const slip = etf ? (cfg.fedUsdSlip ?? usdEtfSlipDefault(cfg)) / 100 : 0;
+  const slipAt = (i) => (etf ? usdSlipAt(dataset, cfg, i) : 0);
   const bull = cfg.bullAsset;
   const bear = cfg.bearAsset;
   const USD = "__USD__";
   const px = (a) => (a === USD ? etf : prices[a]);
   const opx = (a) => (a === USD ? etf : opens[a] || prices[a]);
-  const sellRate = (a) => comm + tax + (a === USD ? slip : 0);
-  const buyRate = (a) => comm + (a === USD ? slip : 0);
+  const sellRate = (a, i) => comm + tax + (a === USD ? slipAt(i) : 0);
+  const buyRate = (a, i) => comm + (a === USD ? slipAt(i) : 0);
   const posAt = (i) => {
     // 第 i 天持有的部位：{資產: 比重}；held[i-1] 為前一日收盤決定的 00631L 權重
     const w = held[i - 1];
@@ -795,8 +820,8 @@ function runEnsembleBacktest(dataset, held, cfg, usdActive, etf) {
       const assets = new Set([...Object.keys(pos), ...Object.keys(np)]);
       for (const a of assets) {
         const d = (np[a] || 0) - (pos[a] || 0);
-        if (d > 1e-12) buyC += d * buyRate(a);
-        else if (d < -1e-12) sellC += -d * sellRate(a);
+        if (d > 1e-12) buyC += d * buyRate(a, i);
+        else if (d < -1e-12) sellC += -d * sellRate(a, i);
       }
       let id = 0;
       for (const a of Object.keys(np)) id += np[a] * ((px(a)[i] - opx(a)[i]) / opx(a)[i]);
@@ -1059,13 +1084,13 @@ const PRESETS = [
     id: "hybrid_iii",
     name: "MARS+VRS Hybrid III",
     color: "#ff8a65",
-    // Hybrid + FED 升息期且 PCE 年增率≥3% 時，防禦段 00635U 跌破 60MA → 改持 00682U（美元）
+    // Hybrid + FED 升息期且 PCE 年增率≥3% 時，防禦段 00635U 跌破 60MA → 改持 00865B（美元；00865B 上市前用 00682U）
     config: {
       ...PRESETS_HYBRID_CFG,
       fedUsdEnabled: true,
-      fedUsdAsset: "ETF682",
+      fedUsdAsset: "ETF865X",
       fedUsdHikeOnly: true,
-      fedUsdSlip: 1,
+      fedUsdSlip: 0.1,
       fedGoldFilter: true,
       fedGoldMA: 60,
       fedCpiFilter: true,
@@ -1083,7 +1108,7 @@ const PRESETS = [
       ensembleMAs: [40, 50, 60, 70, 80],
       ensembleBand: 0.3,
       fedUsdEnabled: true,
-      fedUsdAsset: "ETF865",
+      fedUsdAsset: "ETF865X",
       fedUsdHikeOnly: true,
       fedUsdSlip: 0.1,
       fedGoldFilter: true,
@@ -2614,6 +2639,7 @@ export default function App() {
                       <option value="FX">理論美元（USD/TWD＋利息）</option>
                       <option value="ETF682">00682U 富邦美元指數 ETF</option>
                       <option value="ETF865">00865B 國泰US短期公債 ETF</option>
+                      <option value="ETF865X">00865B（上市前用 00682U）</option>
                     </select>
                     <ToggleRow checked={!!draft.fedUsdHikeOnly} onChange={(v) => setDraft((d) => ({ ...d, fedUsdHikeOnly: v }))} label="僅升息期才換美元" />
                     <ToggleRow checked={!!draft.fedCpiFilter} onChange={(v) => setDraft((d) => ({ ...d, fedCpiFilter: v }))} label="升息期須通膨年增率達門檻" />
