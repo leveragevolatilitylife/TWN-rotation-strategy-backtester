@@ -37,7 +37,7 @@ const assetShort = (k) => (k === "CASH" ? "現金" : k === "USD" ? "美元" : k)
 // 自訂策略線色：與五組範本策略（藍／洋紅／黃／綠／紅）以及對照組（白／淺青／淺橘…）彼此拉開色相
 const RUN_COLORS = ["#26d0ce", "#ff9f43", "#a78bfa", "#b8f04a", "#ff80ab", "#d6d6d6"];
 // 對照組（Buy & Hold）：亮色＋不同虛線樣式，避免和實線策略混淆
-const BENCH_COLORS = { "0050": "#ffffff", "00631L": "#8ae6ff", "00635U": "#ffcf8a", "00713": "#d0b3ff", "00632R": "#ffa3a3", "2546": "#c8ff7a", SPY: "#ffffff", SSO: "#8ae6ff", GLD: "#ffcf8a" };
+const BENCH_COLORS = { "0050": "#ffffff", "00631L": "#8ae6ff", "00635U": "#ffcf8a", "00713": "#d0b3ff", "00632R": "#ffa3a3", "2546": "#c8ff7a", "2330": "#ff9ecb", SPY: "#ffffff", SSO: "#8ae6ff", GLD: "#ffcf8a" };
 const BENCH_DASHES = ["7 4", "2 3", "9 3 2 3", "4 4"];
 const BENCH_PALETTE = ["#ffffff", "#8ae6ff", "#ffcf8a", "#d0b3ff", "#ffa3a3", "#b5ffb0"];
 const benchColor = (k, idx) => BENCH_COLORS[k] || BENCH_PALETTE[idx % BENCH_PALETTE.length];
@@ -86,7 +86,9 @@ function buildDataset(mk) {
   }
   const assetKeys = Object.keys(assetInfo).filter((k) => assetInfo[k].tradeable); // 可輪動持有
   const signalKeys = Object.keys(assetInfo); // 可作為均線訊號標的
-  return { dates, prices, opens, rollYield, vix, returns, n, assetInfo, assetKeys, signalKeys, anchor: mk.anchor };
+  // 對照組（Buy & Hold）：可輪動標的＋只有收盤價的個股（2330，不能輪動但可做買進持有對照）
+  const benchKeys = [...assetKeys, ...(assetInfo["2330"] && !assetInfo["2330"].tradeable ? ["2330"] : [])];
+  return { dates, prices, opens, rollYield, vix, returns, n, assetInfo, assetKeys, benchKeys, signalKeys, anchor: mk.anchor };
 }
 
 // 模組層級只計算一次（各市場各一份），供元件初始 state（含開機自動載入的預設策略）共用
@@ -2136,7 +2138,7 @@ export default function App() {
     }
 
     let benchSeq = 0;
-    for (const assetKey of dataset.assetKeys) {
+    for (const assetKey of dataset.benchKeys) {
       if (!isBenchOn(assetKey)) continue;
       const dashStyle = BENCH_DASHES[benchSeq++ % BENCH_DASHES.length];
       const bh = buyHoldCurve(dataset, assetKey);
@@ -2147,7 +2149,7 @@ export default function App() {
       series.push({
         key: `bh_${assetKey}`,
         name: `Buy & Hold ${assetShort(assetKey)}`,
-        color: benchColor(assetKey, dataset.assetKeys.indexOf(assetKey)),
+        color: benchColor(assetKey, dataset.benchKeys.indexOf(assetKey)),
         dash: true,
         dashStyle,
         data: sliced,
@@ -2155,7 +2157,7 @@ export default function App() {
       ddSeries.push({
         key: `bh_${assetKey}`,
         name: `Buy & Hold ${assetShort(assetKey)}`,
-        color: benchColor(assetKey, dataset.assetKeys.indexOf(assetKey)),
+        color: benchColor(assetKey, dataset.benchKeys.indexOf(assetKey)),
         dash: true,
         dashStyle,
         data: ddData,
@@ -2163,7 +2165,7 @@ export default function App() {
       table.push({
         id: `bh_${assetKey}`,
         name: `Buy & Hold ${assetShort(assetKey)}`,
-        color: benchColor(assetKey, dataset.assetKeys.indexOf(assetKey)),
+        color: benchColor(assetKey, dataset.benchKeys.indexOf(assetKey)),
         isBench: true,
         lastAsset: assetKey,
         ...stats,
@@ -2779,7 +2781,7 @@ export default function App() {
 
             <div style={{ marginTop: 18 }}>
               <SectionLabel text="對照組（Buy & Hold）" />
-              {dataset.assetKeys.map((k) => (
+              {dataset.benchKeys.map((k) => (
                 <label key={k} style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 12.5, marginBottom: 6, cursor: "pointer", color: S.textMuted }}>
                   <input className="chk" type="checkbox" checked={isBenchOn(k)} onChange={(e) => setBenchOn((b) => ({ ...b, [k]: e.target.checked }))} />
                   {assetShort(k)}
