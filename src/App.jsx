@@ -3003,7 +3003,7 @@ export default function App() {
                 <ResponsiveContainer width="100%" height={420}>
                   <LineChart
                     data={equityPlot.points}
-                    margin={{ top: 6, right: 16, bottom: 0, left: 0 }}
+                    margin={{ top: 6, right: 34, bottom: 0, left: 0 }}
                     onMouseMove={(st) => { if (st && st.activeTooltipIndex != null) setHoverEqIdx(st.activeTooltipIndex); }}
                     onMouseLeave={() => setHoverEqIdx(null)}
                   >
@@ -3132,7 +3132,7 @@ export default function App() {
                 <ResponsiveContainer width="100%" height={260}>
                   <AreaChart
                     data={ddZoomPoints}
-                    margin={{ top: 6, right: 16, bottom: 0, left: 0 }}
+                    margin={{ top: 6, right: 34, bottom: 0, left: 0 }}
                     onMouseMove={(st) => { if (st && st.activeTooltipIndex != null) setHoverDdIdx(st.activeTooltipIndex); }}
                     onMouseLeave={() => setHoverDdIdx(null)}
                   >
