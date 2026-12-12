@@ -1863,6 +1863,7 @@ export default function App() {
   };
   const [runSeq, setRunSeq] = useState(1);
   const [benchOn, setBenchOn] = useState({}); // 對照組勾選狀態：未設定者預設只勾「多方預設標的」與「錨點標的」
+  const [alphaHelpOpen, setAlphaHelpOpen] = useState(false); // Alpha 說明區塊預設收合
   const [alphaBench, setAlphaBench] = useState(null); // Alpha 分析的基準（null＝多方預設標的）
   const isBenchOn = (k) => benchOn[k] ?? (k === marketMeta.defaultBull || k === dataset.anchor);
   const [logScale, setLogScale] = useState(false);
@@ -3545,8 +3546,18 @@ export default function App() {
               </table>
             </div>
             <div style={{ background: S.panel, border: `1px solid ${S.border}`, borderRadius: 6, padding: "14px 16px", marginTop: 12 }}>
-              <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 4 }}>怎麼讀這張表？（Alpha 分析說明）</div>
-              <div style={{ fontSize: 11.5, color: S.textMuted, lineHeight: 1.75, marginBottom: 10 }}>
+              <button
+                type="button"
+                onClick={() => setAlphaHelpOpen((v) => !v)}
+                aria-expanded={alphaHelpOpen}
+                style={{ display: "flex", alignItems: "center", gap: 8, width: "100%", background: "transparent", border: "none", padding: 0, cursor: "pointer", color: S.text, textAlign: "left" }}
+              >
+                <span style={{ display: "inline-block", width: 12, fontSize: 10, color: S.textMuted, transform: alphaHelpOpen ? "rotate(90deg)" : "none", transition: "transform .15s" }}>▶</span>
+                <span style={{ fontSize: 12.5, fontWeight: 600 }}>怎麼讀這張表？（Alpha 分析說明）</span>
+                <span style={{ fontSize: 11, color: S.textFaint, marginLeft: "auto" }}>{alphaHelpOpen ? "收合" : "展開"}</span>
+              </button>
+              {alphaHelpOpen && (<>
+              <div style={{ fontSize: 11.5, color: S.textMuted, lineHeight: 1.75, margin: "8px 0 10px" }}>
                 這張表要回答一個問題：<b style={{ color: S.text }}>策略賺的錢，有多少是「輪動」本身的功勞，有多少只是因為「跟著市場漲」？</b>
                 做法是把策略每天的報酬，拿去和上方「基準」的報酬做迴歸，拆成「跟著基準走的部分」（β）和「基準解釋不了的部分」（α）。報酬都先扣掉無風險利率再比較。
                 基準預設是策略的多方標的（如 00631L），所以讀作：「同樣是 00631L，輪動之後多賺了多少？」
@@ -3603,6 +3614,7 @@ export default function App() {
                 ③ 歷史樣本短、少數事件（如急殺）貢獻大，而且策略參數是從多組候選中挑出的，α 與 t 值都會偏樂觀；時間穩定性（前後半段是否一致）比單一數字更重要，可用「縮放區間」自行比較。
                 ④ 以上皆為歷史回測統計，不代表未來績效，也不構成投資建議。
               </div>
+              </>)}
             </div>
 
             {(pboResult || pboRunning) && (
