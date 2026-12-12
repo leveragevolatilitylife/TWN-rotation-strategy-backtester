@@ -3444,7 +3444,7 @@ export default function App() {
                 </table>
               </div>
               <div style={{ fontSize: 10, color: S.textFaint, padding: "2px 2px 0" }}>
-                色階與儀表板「風險程度」相同：依「同一列」各策略數值的名次分成 10 格，由紅（#FF2400，最不利）經黃（#FFE135，中位）到綠（#00FF7F，最有利）。報酬相關列（P10~P90、Max、Min、平均報酬）數值愈高愈偏綠；標準差列數值愈低愈偏綠。只有一個策略時顯示中間色。
+                色階採儀表板「風險程度」的紅（最不利）→黃→綠（最有利），並依「同一列」數值大小線性對應：該列最小值為紅、最大值為綠。報酬相關列（P10~P90、Max、Min、平均報酬）數值愈高愈偏綠；標準差列數值愈低愈偏綠。只有一個策略或整列數值相同時顯示中間色。
               </div>
             </div>
 
@@ -3812,36 +3812,28 @@ function hexToRgba(hex, alpha) {
   const b = parseInt(h.substring(4, 6), 16);
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
-/* 色階表格格子：與儀表板（TWN-Stocks-Rotation-Strategy）「風險程度」同一組 10 格色階
-   依「同一列」數值在所選策略間的名次（分位）決定底色：最差 #FF2400 → 中位 #FFE135 → 最佳 #00FF7F，其間等距內插。
-   mode="diverge"：報酬類，數值愈高愈有利（綠）；mode="sequential"：標準差，數值愈低愈有利（綠）。
-   rowValues：該列所有策略的數值（用來算名次）；只有一個策略時取中間格。 */
-const RISK_STEPS = (() => {
-  const R = [255, 36, 0], M = [255, 225, 53], G = [0, 255, 127];
-  return Array.from({ length: 10 }, (_, i) => {
-    const t = i / 9, a = t < 0.5 ? R : M, b = t < 0.5 ? M : G, u = t < 0.5 ? t / 0.5 : (t - 0.5) / 0.5;
-    return a.map((v, k) => Math.round(v + (b[k] - v) * u));
-  });
-})();
+/* 色階表格格子：與儀表板（TWN-Stocks-Rotation-Strategy）「風險程度」同一組紅→黃→綠色階（#FF2400 → #FFE135 → #00FF7F），
+   但改依「同一列」數值大小線性對應：該列最小值＝最不利（紅）、最大值＝最有利（綠），其間連續內插；底色調暗以便閱讀白色數字。
+   mode="diverge"：報酬類，數值愈高愈有利；mode="sequential"：標準差，數值愈低愈有利。
+   rowValues：該列所有策略的數值；只有一個策略、或該列數值全相同時取中間色。 */
+const RISK_COLORS = { R: [255, 36, 0], M: [255, 225, 53], G: [0, 255, 127] };
+function riskColorAt(f) {
+  const { R, M, G } = RISK_COLORS;
+  const a = f < 0.5 ? R : M, b = f < 0.5 ? M : G, u = f < 0.5 ? f / 0.5 : (f - 0.5) / 0.5;
+  return a.map((v, k) => Math.round(v + (b[k] - v) * u));
+}
 function HeatTd({ value, rowValues, mode = "diverge", align = "right", children }) {
   let bg = "transparent";
-  let border = "transparent";
   if (value != null) {
     const vals = (rowValues || []).filter((v) => v != null);
-    const n = vals.length;
-    let f = 0.5;
-    if (n >= 2) {
-      const less = vals.filter((v) => v < value).length;
-      const equal = vals.filter((v) => v === value).length;
-      f = (less + (equal - 1) / 2) / (n - 1); // 並列取平均名次
-      if (mode === "sequential") f = 1 - f;
-    }
-    const c = RISK_STEPS[Math.min(9, Math.max(0, Math.floor(f * 10)))];
-    bg = `rgba(${c[0]}, ${c[1]}, ${c[2]}, 0.62)`;
-    border = `rgba(${c[0]}, ${c[1]}, ${c[2]}, 0.9)`;
+    const lo = Math.min(...vals), hi = Math.max(...vals);
+    let f = hi > lo ? (value - lo) / (hi - lo) : 0.5;
+    if (mode === "sequential") f = 1 - f;
+    const c = riskColorAt(Math.max(0, Math.min(1, f)));
+    bg = `rgba(${c[0]}, ${c[1]}, ${c[2]}, 0.34)`;
   }
   return (
-    <td style={{ padding: "7px 10px", textAlign: align, whiteSpace: "nowrap", background: bg, color: "#ffffff", textShadow: "0 1px 1px rgba(0,0,0,.45)", boxShadow: `inset 0 0 0 1px ${border}` }}>
+    <td style={{ padding: "7px 10px", textAlign: align, whiteSpace: "nowrap", background: bg, color: "#ffffff", textShadow: "0 1px 1px rgba(0,0,0,.5)" }}>
       {children}
     </td>
   );
