@@ -412,11 +412,7 @@ function computeTradeStats(trades) {
   return { tradeCount: closed.length, winRate, avgWin, avgLoss, plRatio, expectancy };
 }
 
-/* ============================================================
-   資訊係數 (IC) / 資訊比率 (IR) 分析
-   IC：以「策略持倉方向訊號」(多方=+1／空方=-1) 與「隔日多空資產報酬價差」
-        的皮爾森相關係數，衡量訊號對後續相對表現的預測力。
-   ============================================================ */
+/* 皮爾森相關係數（PBO 候選策略相關性使用） */
 function pearsonCorr(xs, ys) {
   const n = xs.length;
   if (n < 2) return null;
@@ -432,51 +428,96 @@ function pearsonCorr(xs, ys) {
   return sxy / Math.sqrt(sxx * syy);
 }
 
-function rollingCorr(xs, ys, window) {
-  const n = xs.length;
-  const out = new Array(n).fill(null);
-  for (let i = window - 1; i < n; i++) {
-    out[i] = pearsonCorr(xs.slice(i - window + 1, i + 1), ys.slice(i - window + 1, i + 1));
+/* ============================================================
+   Alpha 分析（單因子 CAPM）
+   策略超額報酬 ＝ α ＋ β × 基準超額報酬 ＋ 誤差（超額＝日報酬 − 無風險利率/252）。
+   t 值用 Newey-West（Bartlett 核）異質變異與自相關一致標準誤，落後 5 期。
+   另算：資訊比率、上下行 β（β⁺／β⁻，虛擬變數迴歸）、Treynor-Mazuy 的 γ（凸性／擇時）。
+   ============================================================ */
+function matInvert(A) {
+  const n = A.length;
+  const M = A.map((row, i) => [...row, ...Array.from({ length: n }, (_, j) => (i === j ? 1 : 0))]);
+  for (let c = 0; c < n; c++) {
+    let piv = c;
+    for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[piv][c])) piv = r;
+    if (Math.abs(M[piv][c]) < 1e-14) return null;
+    [M[c], M[piv]] = [M[piv], M[c]];
+    const d = M[c][c];
+    for (let j = 0; j < 2 * n; j++) M[c][j] /= d;
+    for (let r = 0; r < n; r++) {
+      if (r === c) continue;
+      const f = M[r][c];
+      if (f !== 0) for (let j = 0; j < 2 * n; j++) M[r][j] -= f * M[c][j];
+    }
   }
-  return out;
+  return M.map((row) => row.slice(n));
 }
-
-function expandingCorr(xs, ys, minPeriods) {
-  const n = xs.length;
-  const out = new Array(n).fill(null);
-  for (let i = minPeriods - 1; i < n; i++) {
-    out[i] = pearsonCorr(xs.slice(0, i + 1), ys.slice(0, i + 1));
+function olsHac(X, y, L = 5) {
+  const n = X.length;
+  const k = X[0].length;
+  const XtX = Array.from({ length: k }, () => new Array(k).fill(0));
+  const Xty = new Array(k).fill(0);
+  for (let t = 0; t < n; t++) {
+    for (let i = 0; i < k; i++) {
+      Xty[i] += X[t][i] * y[t];
+      for (let j = 0; j < k; j++) XtX[i][j] += X[t][i] * X[t][j];
+    }
   }
-  return out;
+  const inv = matInvert(XtX);
+  if (!inv) return null;
+  const beta = inv.map((row) => row.reduce((acc, v, j) => acc + v * Xty[j], 0));
+  const e = X.map((row, t) => y[t] - row.reduce((acc, v, j) => acc + v * beta[j], 0));
+  const S = Array.from({ length: k }, () => new Array(k).fill(0));
+  for (let t = 0; t < n; t++) {
+    for (let i = 0; i < k; i++) for (let j = 0; j < k; j++) S[i][j] += e[t] * e[t] * X[t][i] * X[t][j];
+  }
+  for (let l = 1; l <= L; l++) {
+    const w = 1 - l / (L + 1);
+    for (let t = l; t < n; t++) {
+      const g = e[t] * e[t - l] * w;
+      for (let i = 0; i < k; i++) for (let j = 0; j < k; j++) S[i][j] += g * (X[t][i] * X[t - l][j] + X[t - l][i] * X[t][j]);
+    }
+  }
+  // V = (X'X)^-1 S (X'X)^-1
+  const tmp = inv.map((row) => S[0].map((_, j) => row.reduce((acc, v, m) => acc + v * S[m][j], 0)));
+  const V = tmp.map((row) => inv[0].map((_, j) => row.reduce((acc, v, m) => acc + v * inv[m][j], 0)));
+  return { beta, V };
 }
-
-function sliceRaw(arr, startIdx, endIdx) {
-  return arr.slice(startIdx, endIdx + 1);
-}
-
-/* 由最終合併訊號＋多空資產報酬，計算逐日「訊號 vs. 隔日多空價差報酬」的滾動/累計IC（對齊回原始日期索引） */
-function computeICSeries(dataset, finalSignal, bullAsset, bearAsset, icWindow) {
-  const n = dataset.n;
-  const spreadReturn = new Array(n).fill(0);
-  for (let i = 1; i < n; i++) {
-    spreadReturn[i] = dataset.returns[bullAsset][i] - dataset.returns[bearAsset][i];
+/* rS、rB：同一組交易日的策略／基準日報酬；rf：年化無風險利率（小數） */
+function computeAlphaStats(rS, rB, rf) {
+  const n = rS.length;
+  if (n < 60) return null;
+  const rfd = rf / 252;
+  const y = rS.map((v) => v - rfd);
+  const x = rB.map((v) => v - rfd);
+  const capm = olsHac(x.map((v) => [1, v]), y);
+  if (!capm) return null;
+  const alpha = capm.beta[0] * 252;
+  const tAlpha = capm.beta[0] / Math.sqrt(capm.V[0][0]);
+  const beta = capm.beta[1];
+  // 資訊比率：(策略 − 基準) 年化報酬 / 追蹤誤差
+  const d = rS.map((v, i) => v - rB[i]);
+  const dm = d.reduce((a, b) => a + b, 0) / n;
+  const dsd = Math.sqrt(d.reduce((a, b) => a + (b - dm) * (b - dm), 0) / (n - 1));
+  const ir = dsd > 0 ? (dm * 252) / (dsd * Math.sqrt(252)) : null;
+  // 上下行 β：β⁺（基準超額報酬>0 的日子）、β⁻（≤0）；差值以虛擬變數迴歸 + HAC 檢定
+  const ud = olsHac(x.map((v) => (v > 0 ? [1, 0, 0, v] : [0, 1, v, 0])), y);
+  let betaUp = null, betaDn = null, betaDiff = null, tDiff = null;
+  if (ud) {
+    betaDn = ud.beta[2];
+    betaUp = ud.beta[3];
+    betaDiff = betaUp - betaDn;
+    const c = [0, 0, -1, 1];
+    let v = 0;
+    for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) v += c[i] * ud.V[i][j] * c[j];
+    tDiff = v > 0 ? betaDiff / Math.sqrt(v) : null;
   }
-  const signalNumeric = finalSignal.map((s) => (s == null ? null : s === "BULL" ? 1 : -1));
-  const validIdx = [];
-  for (let k = 0; k < n - 1; k++) {
-    if (signalNumeric[k] != null) validIdx.push(k);
-  }
-  const xs = validIdx.map((k) => signalNumeric[k]);
-  const ys = validIdx.map((k) => spreadReturn[k + 1]);
-  const rollingCompact = rollingCorr(xs, ys, icWindow);
-  const expandingCompact = expandingCorr(xs, ys, Math.max(20, Math.floor(icWindow / 3)));
-  const icRolling = new Array(n).fill(null);
-  const icExpanding = new Array(n).fill(null);
-  validIdx.forEach((k, j) => {
-    icRolling[k] = rollingCompact[j];
-    icExpanding[k] = expandingCompact[j];
-  });
-  return { icRolling, icExpanding };
+  // Treynor-Mazuy：y = α + β x + γ x²
+  const tm = olsHac(x.map((v) => [1, v, v * v]), y);
+  const tmAlpha = tm ? tm.beta[0] * 252 : null;
+  const gamma = tm ? tm.beta[2] : null;
+  const tGamma = tm ? tm.beta[2] / Math.sqrt(tm.V[2][2]) : null;
+  return { n, alpha, tAlpha, beta, ir, betaUp, betaDn, betaDiff, tDiff, tmAlpha, gamma, tGamma };
 }
 
 /* ============================================================
@@ -902,7 +943,7 @@ function buildRunFromConfig(dataset, cfg, name, color, lastAssetEndIdx) {
     const etf = cfg.fedUsdEnabled && isUsdEtf(cfg) ? getUsdEtfSeries(dataset, cfg) : null;
     const usdActive = computeUsdTrigger(dataset, cfg, etf);
     ens = runEnsembleBacktest(dataset, held, cfg, usdActive, etf);
-    finalSignal = held.map((w) => (w == null ? null : w >= 0.5 ? "BULL" : "BEAR")); // IC 與持倉統計用「主要持倉」訊號
+    finalSignal = held.map((w) => (w == null ? null : w >= 0.5 ? "BULL" : "BEAR")); // 持倉統計用「主要持倉」訊號
     ens.held = held;
   }
 
@@ -922,7 +963,6 @@ function buildRunFromConfig(dataset, cfg, name, color, lastAssetEndIdx) {
     usdMask = ov.usdMask;
     usdLabel = ov.usdLabel || null;
   }
-  const { icRolling, icExpanding } = computeICSeries(dataset, finalSignal, cfg.bullAsset, cfg.bearAsset, cfg.icWindow);
 
   const endIdx = lastAssetEndIdx == null ? dataset.n - 1 : lastAssetEndIdx;
   let lastAsset = null;
@@ -950,8 +990,6 @@ function buildRunFromConfig(dataset, cfg, name, color, lastAssetEndIdx) {
     usdLabel,
     trades,
     tradeList,
-    icRolling,
-    icExpanding,
     lastAsset,
     weights: ens ? ens.weights : null,
   };
@@ -967,7 +1005,6 @@ const PRESET_BASE = {
   riskFreeRate: 1.5,
   commissionRate: 0.1425, // 標準（未折扣）手續費率；如有broker折扣可自行調整
   taxRate: 0.1,
-  icWindow: 60,
 };
 const PRESETS_HYBRID_CFG = {
   ...PRESET_BASE,
@@ -1757,7 +1794,6 @@ const BASE_DRAFT = {
   riskFreeRate: 1.5,
   commissionRate: 0.1425,
   taxRate: 0.1,
-  icWindow: 60,
   fedUsdEnabled: false, // 升息期且持空方標的時改持美元（僅台股）
   fedUsdCost: 0.3, // 每次換匯成本（單邊，%）
   fedUsdSpread: 0.5, // 美元利息 = 聯邦基金利率 − 利差（%）
@@ -1827,6 +1863,7 @@ export default function App() {
   };
   const [runSeq, setRunSeq] = useState(1);
   const [benchOn, setBenchOn] = useState({}); // 對照組勾選狀態：未設定者預設只勾「多方預設標的」與「錨點標的」
+  const [alphaBench, setAlphaBench] = useState(null); // Alpha 分析的基準（null＝多方預設標的）
   const isBenchOn = (k) => benchOn[k] ?? (k === marketMeta.defaultBull || k === dataset.anchor);
   const [logScale, setLogScale] = useState(false);
   const [zoom, setZoom] = useState(null); // 縮放區間 {s, e}（日期字串），null＝顯示全部
@@ -1989,7 +2026,7 @@ export default function App() {
   }, [draft, pboParams, pboModes, pboBlocks, pboMaxCombos, wfaIsYears, wfaOsMonths, wfaMode, dataset, rangeIdx]);
 
   /* ---- 依目前日期範圍，切片＋重新正規化每個 run ＋ benchmark ---- */
-  const { chartData, drawdownChartData, icChartData, tableRows, tradeTableRows, tradeDistribution, icTableRows, statWindow } = useMemo(() => {
+  const { chartData, drawdownChartData, tableRows, tradeTableRows, tradeDistribution, alphaTableRows, statWindow } = useMemo(() => {
     const { startIdx, endIdx } = rangeIdx;
     const slicedDates = dataset.dates.slice(startIdx, endIdx + 1);
     const rangeStartDate = slicedDates[0];
@@ -2027,14 +2064,13 @@ export default function App() {
 
     const series = [];
     const ddSeries = [];
-    const icRollSeries = [];
-    const icExpSeries = [];
     const table = [];
     const markers = {}; // runId -> [{date, value, kind}]，kind: "toDefense"(轉入空方標的) | "toLong"(轉入多方標的)
     const keepDates = new Set();
     const tradeTable = [];
     const distRunsData = [];
-    const icTable = [];
+    const alphaTable = [];
+    const alphaBenchKey = dataset.benchKeys.includes(alphaBench) ? alphaBench : dataset.benchKeys.includes(marketMeta.defaultBull) ? marketMeta.defaultBull : dataset.benchKeys[0];
 
     for (const run of runs) {
       const sliced = sliceAndNormalize(run.equity, startIdx, endIdx);
@@ -2117,24 +2153,23 @@ export default function App() {
           .map((t) => t.returnPct),
       });
 
-      // IC / IR 分析
-      const icRollSliced = sliceRaw(run.icRolling, startIdx, endIdx);
-      const icExpSliced = sliceRaw(run.icExpanding, startIdx, endIdx);
-      icRollSeries.push({ key: run.id, name: run.name, color: run.color, dash: false, data: icRollSliced });
-      icExpSeries.push({ key: run.id, name: run.name, color: run.color, dash: false, data: icExpSliced });
-      const validIC = icRollSliced.filter((v) => v != null);
-      let icMean = null, icStd = null, ir = null;
-      if (validIC.length > 1) {
-        icMean = validIC.reduce((a, b) => a + b, 0) / validIC.length;
-        const icVar = validIC.reduce((a, b) => a + (b - icMean) * (b - icMean), 0) / validIC.length;
-        icStd = Math.sqrt(icVar);
-        ir = icStd > 0 ? icMean / icStd : null;
+      // Alpha 分析：統計區間內的日報酬（策略 vs 基準）；策略尚未開始持倉、基準尚未上市（佔位資料）的日子排除
+      {
+        let firstActive = -1;
+        for (let i = 0; i < dataset.n; i++) {
+          if (run.appliedAsset[i] && run.appliedAsset[i] !== "CASH") { firstActive = i; break; }
+        }
+        const benchValid = dataset.assetInfo[alphaBenchKey] ? dataset.assetInfo[alphaBenchKey].validFromIdx : 0;
+        const from = Math.max(sI + 1, firstActive + 1, benchValid + 1);
+        const rS = [];
+        const rB = [];
+        for (let i = from; i <= eI; i++) {
+          rS.push(run.equity[i] / run.equity[i - 1] - 1);
+          rB.push(dataset.returns[alphaBenchKey][i]);
+        }
+        const st = firstActive >= 0 ? computeAlphaStats(rS, rB, (run.config.riskFreeRate ?? 0) / 100) : null;
+        alphaTable.push({ id: run.id, name: run.name, color: run.color, bench: alphaBenchKey, ...(st || {}), n: st ? st.n : rS.length, ok: !!st });
       }
-      let icExpFinal = null;
-      for (let i = icExpSliced.length - 1; i >= 0; i--) {
-        if (icExpSliced[i] != null) { icExpFinal = icExpSliced[i]; break; }
-      }
-      icTable.push({ id: run.id, name: run.name, color: run.color, icMean, icStd, ir, icExpFinal });
     }
 
     let benchSeq = 0;
@@ -2181,25 +2216,17 @@ export default function App() {
       });
     const chartPoints = downsampleForChart(buildPoints(series), 4000, keepDates);
     const ddPoints = downsampleForChart(buildPoints(ddSeries, ddDates), 4000);
-    const icRollPoints = downsampleForChart(buildPoints(icRollSeries), 480);
-    const icExpPoints = downsampleForChart(buildPoints(icExpSeries), 480);
 
     return {
       chartData: { points: chartPoints, series, markers },
       drawdownChartData: { points: ddPoints, series: ddSeries },
-      icChartData: {
-        rollingPoints: icRollPoints,
-        rollingSeries: icRollSeries,
-        expandingPoints: icExpPoints,
-        expandingSeries: icExpSeries,
-      },
       tableRows: table,
       tradeTableRows: tradeTable,
       tradeDistribution: buildReturnDistribution(distRunsData),
-      icTableRows: icTable,
+      alphaTableRows: alphaTable,
       statWindow: zActive ? { s: statStartDate, e: statEndDate, days: zi1 - zi0 } : null,
     };
-  }, [runs, benchOn, dataset, rangeIdx, market, zoom, zoomRebase]);
+  }, [runs, benchOn, dataset, rangeIdx, market, zoom, zoomRebase, alphaBench]);
 
   // 縮放區間在完整資料中的索引（以日期比對，切換回測區間或標的後自動夾回合法範圍）
   const zoomIdx = useMemo(() => {
@@ -2707,11 +2734,6 @@ export default function App() {
             <div style={{ marginTop: 14, marginBottom: 18 }}>
               <FieldLabel text="無風險利率（年化 %，供 Sharpe/Sortino 使用）" />
               <input type="number" value={draft.riskFreeRate} step={0.1} onChange={(e) => setDraft((d) => ({ ...d, riskFreeRate: Number(e.target.value) }))} />
-            </div>
-
-            <div style={{ marginBottom: 18 }}>
-              <FieldLabel text="IC 滾動視窗（交易日，供資訊係數分析使用）" />
-              <input type="number" value={draft.icWindow} min={20} max={500} step={5} onChange={(e) => setDraft((d) => ({ ...d, icWindow: Number(e.target.value) }))} />
             </div>
 
             <SectionLabel text="策略名稱（選填）" />
@@ -3448,81 +3470,48 @@ export default function App() {
               </div>
             </div>
 
-            <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 22, marginBottom: 10 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 22, marginBottom: 10, flexWrap: "wrap" }}>
               <Activity size={15} color={S.textMuted} />
-              <span style={{ fontSize: 13, fontWeight: 600 }}>資訊係數 (IC) 分析 — 訊號方向 vs. 隔日多空價差報酬</span>
+              <span style={{ fontSize: 13, fontWeight: 600 }}>Alpha 分析 — 扣掉市場曝險後，輪動本身多賺多少</span>
+              <span style={{ fontSize: 11.5, color: S.textMuted, marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 6 }}>
+                基準
+                <select
+                  style={{ width: 130 }}
+                  value={alphaTableRows[0] ? alphaTableRows[0].bench : alphaBench || ""}
+                  onChange={(e) => setAlphaBench(e.target.value)}
+                >
+                  {dataset.benchKeys.map((k) => (
+                    <option key={k} value={k}>{assetShort(k)}</option>
+                  ))}
+                </select>
+              </span>
             </div>
-            <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
-              <div style={{ flex: "1 1 320px", minWidth: 280 }}>
-                <div style={{ fontSize: 11, color: S.textFaint, marginBottom: 6 }}>滾動 IC（視窗＝{draft.icWindow} 個交易日）</div>
-                <div style={{ background: S.panel, border: `1px solid ${S.border}`, borderRadius: 6, padding: "10px 8px 4px" }}>
-                  {icChartData.rollingSeries.length === 0 ? (
-                    <EmptyState S={S} />
-                  ) : (
-                    <ResponsiveContainer width="100%" height={220}>
-                      <LineChart data={icChartData.rollingPoints} margin={{ top: 6, right: 12, bottom: 0, left: 0 }}>
-                        <CartesianGrid stroke={S.borderSoft} vertical={false} />
-                        <XAxis dataKey="date" tick={{ fontSize: 9, fill: S.textFaint }} minTickGap={50} stroke={S.border} />
-                        <YAxis tick={{ fontSize: 9, fill: S.textFaint }} stroke={S.border} domain={[-1, 1]} width={32} />
-                        <Tooltip
-                          contentStyle={{ background: S.panelAlt, border: `1px solid ${S.border}`, borderRadius: 4, fontSize: 11 }}
-                          labelStyle={{ color: S.textMuted }}
-                          formatter={(v, n) => [v == null ? "—" : v.toFixed(3), n]}
-                        />
-                        {icChartData.rollingSeries.map((s) => (
-                          <Line key={s.key} type="monotone" dataKey={s.key} name={s.name} stroke={s.color} strokeWidth={1.4} dot={false} isAnimationActive={false} connectNulls />
-                        ))}
-                      </LineChart>
-                    </ResponsiveContainer>
-                  )}
-                </div>
-              </div>
-              <div style={{ flex: "1 1 320px", minWidth: 280 }}>
-                <div style={{ fontSize: 11, color: S.textFaint, marginBottom: 6 }}>累計（擴張視窗）IC</div>
-                <div style={{ background: S.panel, border: `1px solid ${S.border}`, borderRadius: 6, padding: "10px 8px 4px" }}>
-                  {icChartData.expandingSeries.length === 0 ? (
-                    <EmptyState S={S} />
-                  ) : (
-                    <ResponsiveContainer width="100%" height={220}>
-                      <LineChart data={icChartData.expandingPoints} margin={{ top: 6, right: 12, bottom: 0, left: 0 }}>
-                        <CartesianGrid stroke={S.borderSoft} vertical={false} />
-                        <XAxis dataKey="date" tick={{ fontSize: 9, fill: S.textFaint }} minTickGap={50} stroke={S.border} />
-                        <YAxis tick={{ fontSize: 9, fill: S.textFaint }} stroke={S.border} domain={[-1, 1]} width={32} />
-                        <Tooltip
-                          contentStyle={{ background: S.panelAlt, border: `1px solid ${S.border}`, borderRadius: 4, fontSize: 11 }}
-                          labelStyle={{ color: S.textMuted }}
-                          formatter={(v, n) => [v == null ? "—" : v.toFixed(3), n]}
-                        />
-                        {icChartData.expandingSeries.map((s) => (
-                          <Line key={s.key} type="monotone" dataKey={s.key} name={s.name} stroke={s.color} strokeWidth={1.4} dot={false} isAnimationActive={false} connectNulls />
-                        ))}
-                      </LineChart>
-                    </ResponsiveContainer>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            <div style={{ overflowX: "auto", border: `1px solid ${S.border}`, borderRadius: 6, marginTop: 12 }}>
+            <div style={{ overflowX: "auto", border: `1px solid ${S.border}`, borderRadius: 6 }}>
               <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }} className="mono">
                 <thead>
                   <tr style={{ background: S.panelAlt, textAlign: "right" }}>
                     <Th align="left">策略</Th>
-                    <Th>平均滾動IC</Th>
-                    <Th>IC標準差</Th>
-                    <Th>IR (IC均值/IC標準差)</Th>
-                    <Th>期末累計IC</Th>
+                    <Th>Alpha（年化）</Th>
+                    <Th>α 的 t 值</Th>
+                    <Th>β</Th>
+                    <Th>資訊比率</Th>
+                    <Th>β⁺（基準漲）</Th>
+                    <Th>β⁻（基準跌）</Th>
+                    <Th>β⁺−β⁻（t）</Th>
+                    <Th>TM α（年化）</Th>
+                    <Th>TM γ（t）</Th>
+                    <Th>樣本日數</Th>
                   </tr>
                 </thead>
                 <tbody>
-                  {icTableRows.length === 0 && (
+                  {alphaTableRows.length === 0 && (
                     <tr>
-                      <td colSpan={5} style={{ padding: 16, textAlign: "center", color: S.textFaint, fontFamily: "ui-sans-serif" }}>
+                      <td colSpan={11} style={{ padding: 16, textAlign: "center", color: S.textFaint, fontFamily: "ui-sans-serif" }}>
                         尚未加入任何策略。
                       </td>
                     </tr>
                   )}
-                  {icTableRows.map((row) => (
+                  {alphaTableRows.map((row) => (
                     <tr key={row.id} style={{ borderTop: `1px solid ${S.borderSoft}` }}>
                       <Td align="left">
                         <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontFamily: "ui-sans-serif" }}>
@@ -3530,14 +3519,39 @@ export default function App() {
                           {row.name}
                         </span>
                       </Td>
-                      <Td colorize value={row.icMean} S={S}>{row.icMean == null ? "—" : num(row.icMean, 3)}</Td>
-                      <Td>{row.icStd == null ? "—" : num(row.icStd, 3)}</Td>
-                      <Td colorize value={row.ir} S={S}>{row.ir == null ? "—" : num(row.ir, 2)}</Td>
-                      <Td colorize value={row.icExpFinal} S={S}>{row.icExpFinal == null ? "—" : num(row.icExpFinal, 3)}</Td>
+                      {row.ok ? (
+                        <>
+                          <Td colorize value={row.alpha} S={S}>{pct(row.alpha)}</Td>
+                          <Td colorize value={row.tAlpha} S={S}>
+                            <span style={{ fontWeight: Math.abs(row.tAlpha) >= 2 ? 700 : 400 }}>{num(row.tAlpha, 2)}{Math.abs(row.tAlpha) >= 2 ? " ✓" : ""}</span>
+                          </Td>
+                          <Td>{num(row.beta, 2)}</Td>
+                          <Td colorize value={row.ir} S={S}>{row.ir == null ? "—" : num(row.ir, 2)}</Td>
+                          <Td>{row.betaUp == null ? "—" : num(row.betaUp, 2)}</Td>
+                          <Td>{row.betaDn == null ? "—" : num(row.betaDn, 2)}</Td>
+                          <Td>{row.betaDiff == null ? "—" : `${row.betaDiff >= 0 ? "+" : ""}${num(row.betaDiff, 2)}（${row.tDiff == null ? "—" : num(row.tDiff, 2)}）`}</Td>
+                          <Td colorize value={row.tmAlpha} S={S}>{row.tmAlpha == null ? "—" : pct(row.tmAlpha)}</Td>
+                          <Td>{row.gamma == null ? "—" : `${row.gamma >= 0 ? "+" : ""}${num(row.gamma, 2)}（${num(row.tGamma, 2)}）`}</Td>
+                          <Td>{row.n}</Td>
+                        </>
+                      ) : (
+                        <td colSpan={10} style={{ padding: "7px 10px", textAlign: "center", color: S.textFaint, fontFamily: "ui-sans-serif" }}>
+                          樣本不足（需至少 60 個共同交易日，基準 {assetShort(row.bench)}，目前 {row.n} 日）
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>
               </table>
+            </div>
+            <div style={{ fontSize: 10.5, color: S.textFaint, padding: "6px 2px 0", lineHeight: 1.7 }}>
+              模型：策略超額報酬 ＝ α ＋ β × 基準超額報酬 ＋ 誤差（日報酬先扣無風險利率÷252；α 年化＝日 α×252）。t 值為 Newey-West（落後 5 期）；|t| ≥ 2（✓）約 5% 顯著，|t| &lt; 2 時再大的 α 也無法排除運氣。
+              β 是跟著基準漲跌的程度；輪動策略平均只有部分時間持有多方標的，β 通常明顯小於 1。
+              選「多方標的」（如 00631L）為基準，回答「同一檔多方標的，輪動後多賺多少」；選 0050 等指數則會被槓桿與低無風險利率墊高，不代表輪動本身的貢獻。
+              資訊比率＝（策略−基準）年化報酬 ÷ 追蹤誤差，與 α 回答的問題不同。β⁺／β⁻ 分別是基準超額報酬為正／非正的日子的 β，差值以虛擬變數迴歸檢定，用來看 α 是否來自「漲時多吃、跌時少吃」。
+              Treynor-Mazuy：加入 γ × (基準超額報酬)²，γ &gt; 0 代表基準漲跌幅度大時策略相對有利（擇時或凸性）；γ 通常估計不穩，不宜單獨作結論。
+              統計區間＝目前所選日期範圍（勾選「區間起點歸零」時為縮放區間），排除策略尚未開始持倉與基準尚未上市的日子。
+              注意：固定 β 的單因子模型會把擇時貢獻算進 α；樣本短、事件集中、且策略參數是在多組候選中挑出時，α 與 t 值都會偏樂觀，不能解讀為已證明的實力。
             </div>
 
             {(pboResult || pboRunning) && (
@@ -3621,7 +3635,7 @@ export default function App() {
               台股資料的VX30:VIX Roll Yield回溯至2007年（讓VIX滾動視窗從回測期間一開始就有足夠暖身資料，不需等待數年才產生訊號），但各ETF在上市之前於原始檔案中是回填的佔位資料，因此「回測期間」的起始日鎖定在錨點標的（0050）真正有行情的第一天；若所選標的更晚上市，側欄會提示真實行情的起始日。
               VIX 分位門檻採「滾動視窗」逐日重新計算，避免使用未來資料・CAGR 以 252 個交易日/年換算，Sharpe／Sortino 以日報酬年化並扣除設定之無風險利率，Sortino 僅計入低於無風險利率之下方波動・
               「做多持倉天數佔比」＝所選期間內持有該策略多方標的（如 00631L）的交易日 / 總交易日（買進持有對照組不適用）・Ulcer Index 為回撤深度的均方根（%），UPI = (CAGR% − 無風險利率%) / Ulcer Index・回撤曲線與 Ulcer Index／最大回撤使用同一套「相對歷史高點」定義・「交易分析」表以「每次輪動買進到下次輪動賣出」為一筆交易，勝率／賠率／期望值皆以此為單位計算，僅計入完整落於所選日期範圍內、且已平倉的交易；期末仍持有中的部位不計入・
-              IC 以「策略當日多空方向（多方=+1／空方=-1）」與「隔日多空資產報酬價差」的皮爾森相關係數衡量，滾動IC為固定視窗、累計IC為自資料起點展開之視窗，IR = 滾動IC序列之均值/標準差；三者皆為訊號品質的輔助診斷，非直接等於策略報酬・
+              Alpha 分析以單因子 CAPM 迴歸（策略日超額報酬對基準日超額報酬），α 年化＝日 α×252，t 值採 Newey-West（落後 5 期）；資訊比率＝（策略−基準）年化報酬 ÷ 追蹤誤差；β⁺／β⁻ 為基準漲／跌日分開估計的 β，TM γ 為 Treynor-Mazuy 凸性係數・
               PBO 採 Bailey et al. (2015) 之 CSCV 方法：以左側「參數1×參數2」網格產生 N 組候選策略，將樣本切成 S 個等長區塊，窮舉所有「一半區塊做樣本內(IS)、另一半做樣本外(OS)」的切分，記錄每次切分中樣本內表現最佳者在樣本外的相對名次並轉換為 logit(λ)，PBO = λ≤0 的切分比例；PBO 為診斷參數搜索穩健性的統計量，樣本仍受限於歷史資料本身，無法保證未來表現・
               候選策略平均相關係數：N 較大時以隨機抽樣（最多3000對）估計，避免全配對運算過慢；係數越高代表候選策略彼此越相似，PBO數字的變化較可能只反映候選集合的相關結構・
               前向分析（WFA）：沿用同一組候選網格，每折於樣本內挑最佳參數、在緊接的樣本外檢驗，並把各折樣本外報酬串接評估；候選策略日報酬來自完整期間單次回測後切片，視窗邊界不另計換倉成本・綜合評價為依固定門檻產生的規則式摘要・
