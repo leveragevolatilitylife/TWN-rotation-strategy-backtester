@@ -44,18 +44,23 @@ const benchColor = (k, idx) => BENCH_COLORS[k] || BENCH_PALETTE[idx % BENCH_PALE
 const MAX_RUNS = 12; // 7 個預設策略（含測試中的 Hybrid III／IV）＋最多 5 組自訂比較
 
 const THEME = {
-  bg: "#0b0f14",
-  panel: "#121922",
-  panelAlt: "#161f2a",
-  border: "#232e3a",
-  borderSoft: "#1b2530",
-  text: "#e6edf3",
-  textMuted: "#8b98a5",
-  textFaint: "#5b6672",
-  teal: "#3ddc97",
+  bg: "#0a0e14",
+  panel: "#10161d",
+  panelAlt: "#131b23",
+  border: "#202932",
+  borderSoft: "#171e26",
+  text: "#e7edf3",
+  textMuted: "#8a97a6",
+  textFaint: "#55626f",
+  heading: "#c9a688", // 標題：暖沙色
+  accent: "#c9805f", // 主色點綴：暖陶土
+  teal: "#34d399", // 語意用綠（正報酬／多方）
   rose: "#ff6b6b",
-  gold: "#e0a458",
+  gold: "#fbbf24",
 };
+const FONT_SANS = "'Noto Sans TC', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif";
+const FONT_MONO = "'JetBrains Mono', ui-monospace, 'SF Mono', 'Cascadia Code', Menlo, monospace";
+const FONT_HEAD = "'Space Grotesk', 'Noto Sans TC', ui-sans-serif, sans-serif";
 
 /* ---------- 資料前處理 ---------- */
 function buildDataset(mk) {
@@ -2297,7 +2302,7 @@ export default function App() {
   const S = THEME;
 
   return (
-    <div style={{ background: S.bg, color: S.text, minHeight: "100%", fontFamily: "ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" }}>
+    <div style={{ background: S.bg, color: S.text, minHeight: "100%", fontFamily: FONT_SANS, backgroundImage: "radial-gradient(900px 500px at 0% 0%, rgba(201,128,95,0.07), transparent 60%), radial-gradient(900px 500px at 100% 0%, rgba(52,211,153,0.04), transparent 60%)", backgroundRepeat: "no-repeat" }}>
       <style>{`
         input[type="date"]::-webkit-calendar-picker-indicator { filter: invert(0.6); }
         input[type="number"], input[type="date"], input[type="text"] {
@@ -2306,20 +2311,20 @@ export default function App() {
           font-variant-numeric: tabular-nums;
         }
         input[type="number"]:focus, input[type="date"]:focus, input[type="text"]:focus {
-          outline: none; border-color: ${S.teal};
+          outline: none; border-color: ${S.accent};
         }
-        .mono { font-family: ui-monospace, "SF Mono", "Cascadia Code", Menlo, monospace; font-variant-numeric: tabular-nums; }
+        .mono { font-family: ${FONT_MONO}; font-variant-numeric: tabular-nums; }
         ::-webkit-scrollbar { width: 8px; height: 8px; }
         ::-webkit-scrollbar-thumb { background: ${S.border}; border-radius: 4px; }
-        .chk { accent-color: ${S.teal}; }
-        button:focus-visible, input:focus-visible { outline: 2px solid ${S.teal}; outline-offset: 1px; }
+        .chk { accent-color: ${S.accent}; }
+        button:focus-visible, input:focus-visible { outline: 2px solid ${S.accent}; outline-offset: 1px; }
       `}</style>
 
       {/* Header */}
       <div style={{ borderBottom: `1px solid ${S.border}`, padding: "18px 24px" }}>
         <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
           <div>
-            <h1 style={{ fontSize: 20, fontWeight: 700, margin: 0, letterSpacing: "-0.01em" }}>
+            <h1 style={{ fontSize: 22, fontWeight: 900, margin: 0, letterSpacing: "-0.01em", color: S.heading }}>
               {marketMeta.label}輪動策略回測平台 <span style={{ fontSize: 12, fontWeight: 500, color: S.textFaint }}>v2</span>
             </h1>
             <p style={{ fontSize: 13, color: S.textMuted, margin: "4px 0 0" }}>
@@ -2752,8 +2757,8 @@ export default function App() {
               onClick={handleAddRun}
               style={{
                 width: "100%",
-                background: S.teal,
-                color: "#08130f",
+                background: S.accent,
+                color: "#1a0f09",
                 border: "none",
                 borderRadius: 4,
                 padding: "9px 12px",
@@ -3224,7 +3229,7 @@ export default function App() {
                 <tbody>
                   {tableRows.length === 0 && (
                     <tr>
-                      <td colSpan={15} style={{ padding: 16, textAlign: "center", color: S.textFaint, fontFamily: "ui-sans-serif" }}>
+                      <td colSpan={15} style={{ padding: 16, textAlign: "center", color: S.textFaint, fontFamily: FONT_SANS }}>
                         尚未加入任何策略或對照組。
                       </td>
                     </tr>
@@ -3232,7 +3237,7 @@ export default function App() {
                   {tableRows.map((row) => (
                     <tr key={row.id} style={{ borderTop: `1px solid ${S.borderSoft}` }}>
                       <Td align="left">
-                        <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontFamily: "ui-sans-serif" }}>
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontFamily: FONT_SANS }}>
                           <span style={{ width: 8, height: 8, borderRadius: 2, background: row.color, display: "inline-block" }} />
                           {row.name}
                         </span>
@@ -3284,7 +3289,7 @@ export default function App() {
                 <tbody>
                   {tradeTableRows.length === 0 && (
                     <tr>
-                      <td colSpan={7} style={{ padding: 16, textAlign: "center", color: S.textFaint, fontFamily: "ui-sans-serif" }}>
+                      <td colSpan={7} style={{ padding: 16, textAlign: "center", color: S.textFaint, fontFamily: FONT_SANS }}>
                         尚未加入任何策略。
                       </td>
                     </tr>
@@ -3292,7 +3297,7 @@ export default function App() {
                   {tradeTableRows.map((row) => (
                     <tr key={row.id} style={{ borderTop: `1px solid ${S.borderSoft}` }}>
                       <Td align="left">
-                        <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontFamily: "ui-sans-serif" }}>
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontFamily: FONT_SANS }}>
                           <span style={{ width: 8, height: 8, borderRadius: 2, background: row.color, display: "inline-block" }} />
                           {row.name}
                         </span>
@@ -3399,7 +3404,7 @@ export default function App() {
                   <tbody>
                     {tradeTableRows.length === 0 && (
                       <tr>
-                        <td colSpan={1 + tradeTableRows.length} style={{ padding: 16, textAlign: "center", color: S.textFaint, fontFamily: "ui-sans-serif" }}>
+                        <td colSpan={1 + tradeTableRows.length} style={{ padding: 16, textAlign: "center", color: S.textFaint, fontFamily: FONT_SANS }}>
                           尚未加入任何策略。
                         </td>
                       </tr>
@@ -3507,7 +3512,7 @@ export default function App() {
                 <tbody>
                   {alphaTableRows.length === 0 && (
                     <tr>
-                      <td colSpan={11} style={{ padding: 16, textAlign: "center", color: S.textFaint, fontFamily: "ui-sans-serif" }}>
+                      <td colSpan={11} style={{ padding: 16, textAlign: "center", color: S.textFaint, fontFamily: FONT_SANS }}>
                         尚未加入任何策略。
                       </td>
                     </tr>
@@ -3515,7 +3520,7 @@ export default function App() {
                   {alphaTableRows.map((row) => (
                     <tr key={row.id} style={{ borderTop: `1px solid ${S.borderSoft}` }}>
                       <Td align="left">
-                        <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontFamily: "ui-sans-serif" }}>
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontFamily: FONT_SANS }}>
                           <span style={{ width: 8, height: 8, borderRadius: 2, background: row.color, display: "inline-block" }} />
                           {row.name}
                         </span>
@@ -3536,7 +3541,7 @@ export default function App() {
                           <Td>{row.n}</Td>
                         </>
                       ) : (
-                        <td colSpan={10} style={{ padding: "7px 10px", textAlign: "center", color: S.textFaint, fontFamily: "ui-sans-serif" }}>
+                        <td colSpan={10} style={{ padding: "7px 10px", textAlign: "center", color: S.textFaint, fontFamily: FONT_SANS }}>
                           樣本不足（需至少 60 個共同交易日，基準 {assetShort(row.bench)}，目前 {row.n} 日）
                         </td>
                       )}
