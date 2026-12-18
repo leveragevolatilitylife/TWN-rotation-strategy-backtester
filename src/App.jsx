@@ -2316,9 +2316,33 @@ export default function App() {
         .mono { font-family: ${FONT_MONO}; font-variant-numeric: tabular-nums; }
         ::-webkit-scrollbar { width: 8px; height: 8px; }
         ::-webkit-scrollbar-thumb { background: ${S.border}; border-radius: 4px; }
+        .lv-link:hover { color: ${S.accent} !important; }
+        @media (max-width: 560px) { .lv-hide-sm { display: none; } }
+        @media (max-width: 380px) { .lv-hide-xs { display: none; } }
         .chk { accent-color: ${S.accent}; }
         button:focus-visible, input:focus-visible { outline: 2px solid ${S.accent}; outline-offset: 1px; }
       `}</style>
+
+      {/* 品牌 Header（站內統一） */}
+      <div style={{ borderBottom: `1px solid ${S.borderSoft}`, padding: "12px 24px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+        <a href="https://leveragevolatilitylife.github.io/" style={{ display: "flex", alignItems: "center", gap: 10, textDecoration: "none", color: S.text, minWidth: 0 }}>
+          <img
+            src="https://leveragevolatilitylife.github.io/avatar.jpg"
+            alt=""
+            width={34}
+            height={34}
+            onError={(e) => { e.currentTarget.style.display = "none"; }}
+            style={{ borderRadius: "50%", border: `1px solid ${S.accent}`, boxShadow: "0 0 0 3px rgba(201,128,95,0.25)", objectFit: "cover", flex: "0 0 auto" }}
+          />
+          <span style={{ fontFamily: FONT_MONO, fontSize: 14, fontWeight: 700 }}>Yung's Journey to FIRE｜Investing with Leverage &amp; Volatility</span>
+        </a>
+        <div style={{ display: "flex", alignItems: "center", gap: 14, fontFamily: FONT_MONO, fontSize: 12 }}>
+          <span className="lv-hide-sm" style={{ color: S.textFaint }}>TWSE · DAILY UPDATE</span>
+          <a href="https://www.instagram.com/leverage_volatility_life/" target="_blank" rel="noopener noreferrer" className="lv-link" style={{ color: S.textMuted, textDecoration: "none" }}>IG</a>
+          <a href="https://www.threads.net/@leverage_volatility_life" target="_blank" rel="noopener noreferrer" className="lv-link" style={{ color: S.textMuted, textDecoration: "none" }}>Threads</a>
+          <span className="lv-hide-xs" style={{ color: S.accent }}>@leverage_volatility_life</span>
+        </div>
+      </div>
 
       {/* Header */}
       <div style={{ borderBottom: `1px solid ${S.border}`, padding: "18px 24px" }}>
@@ -3706,6 +3730,16 @@ export default function App() {
           </div>
         </div>
       </div>
+
+      {/* 頁尾（站內統一） */}
+      <footer style={{ borderTop: `1px solid ${S.borderSoft}`, padding: "20px 24px 28px", textAlign: "center", fontSize: 12, lineHeight: 1.8, color: S.textFaint }}>
+        <div style={{ fontFamily: FONT_MONO, marginBottom: 6, display: "flex", justifyContent: "center", gap: 16, flexWrap: "wrap" }}>
+          <a className="lv-link" href="https://leveragevolatilitylife.github.io/" style={{ color: S.textMuted, textDecoration: "none" }}>入口</a>
+          <a className="lv-link" href="https://leveragevolatilitylife.github.io/TWN-Investment-Notes/" style={{ color: S.textMuted, textDecoration: "none" }}>投資筆記</a>
+          <a className="lv-link" href="https://leveragevolatilitylife.github.io/TWN-Stocks-Rotation-Strategy/" style={{ color: S.textMuted, textDecoration: "none" }}>波動率輪換策略儀表板</a>
+        </div>
+        本網站與所連結頁面之內容僅為個人資料整理與策略追蹤工具，不構成任何投資建議。
+      </footer>
     </div>
   );
 }
